@@ -1,0 +1,40 @@
+{
+  "manifest_version": 3,
+  "name": "QuestionTools 学习辅助协同插件",
+  "version": "0.1.0",
+  "description": "与 QuestionTools macOS 客户端协同：优先提取网页 DOM 题目文本，遇到图片 / Canvas / PDF 自动回退本地离线 OCR，静默展示至 Dock 与菜单栏。",
+  "permissions": [
+    "activeTab",
+    "storage",
+    "alarms",
+    "contextMenus"
+  ],
+  "host_permissions": [
+    "http://127.0.0.1/*",
+    "<all_urls>"
+  ],
+  "icons": {
+    "16": "icons/icon16.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "action": {
+    "default_title": "QuestionTools 协同助手",
+    "default_popup": "popup.html",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "48": "icons/icon48.png",
+      "128": "icons/icon128.png"
+    }
+  },
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": ["<all_urls>"],
+      "js": ["content.js"],
+      "run_at": "document_idle"
+    }
+  ]
+}

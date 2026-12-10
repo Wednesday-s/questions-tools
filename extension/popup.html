@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>QuestionTools 协同助手</title>
+  <link rel="stylesheet" href="popup.css" />
+</head>
+<body>
+  <div class="container">
+    <header class="header">
+      <div class="brand">
+        <span class="logo">Q</span>
+        <div>
+          <h1>QuestionTools</h1>
+          <p id="connStatus" class="status-text">正在检测本地客户端…</p>
+        </div>
+      </div>
+      <label class="switch" title="启用/暂停插件协同">
+        <input type="checkbox" id="enabledToggle" checked />
+        <span class="slider"></span>
+      </label>
+    </header>
+
+    <section class="card">
+      <div class="card-title">本地 macOS 客户端连接</div>
+      <div class="row">
+        <label for="portInput">端口</label>
+        <input id="portInput" type="number" min="1024" max="65535" value="17653" />
+      </div>
+      <div class="row">
+        <label for="tokenInput">Token</label>
+        <input id="tokenInput" type="password" placeholder="从 macOS 设置页复制本地 Token" />
+      </div>
+      <div class="row">
+        <label for="strategySelect">提取策略</label>
+        <select id="strategySelect">
+          <option value="auto">DOM 优先 + 图片/Canvas/PDF 自动回退 OCR</option>
+          <option value="dom_only">仅提取网页 DOM 文字</option>
+          <option value="force_ocr">始终截图回退本地 OCR</option>
+        </select>
+      </div>
+      <div class="actions">
+        <button id="saveBtn" class="btn primary">保存并连接</button>
+        <button id="solveAutoBtn" class="btn">识别当前页</button>
+        <button id="solveOcrBtn" class="btn">强制 OCR</button>
+      </div>
+      <p id="feedbackMsg" class="feedback"></p>
+    </section>
+
+    <section id="resultCard" class="card hidden">
+      <div class="result-header">
+        <span id="answerBadge" class="badge">A</span>
+        <div>
+          <div id="menuBarLabel" class="result-title">答案: A</div>
+          <div id="modeTag" class="result-meta">Chrome DOM 直取</div>
+        </div>
+      </div>
+      <p id="explanationPreview" class="explanation"></p>
+    </section>
+
+    <footer class="footer">
+      <span id="triggerHint">触发：左键同位置连点 3 次（与 macOS 设置同步）</span>
+    </footer>
+  </div>
+  <script src="popup.js"></script>
+</body>
+</html>

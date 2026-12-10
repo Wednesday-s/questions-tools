@@ -1,0 +1,174 @@
+# 开发计划表与上下文管理（`question-tools`）
+
+> 本文档为 `question-tools` 的实时开发计划表与跨会话上下文日志。每完成一个任务、做出一项决策或遇到问题，均须第一时间回填更新。
+
+---
+
+## 一、当前状态看板
+
+| 字段 | 当前值 |
+| :--- | :--- |
+| **当前阶段** | 全部开发与 Release `.dmg` 打包完成（可分发安装至其他 M 系列 Mac） |
+| **进行中任务** | 无 |
+| **已完成进度** | 23 / 23 有效任务全部完成（含 `T2.6` 内置 Chrome 扩展的 Release `.dmg` 安装包） |
+| **当前阻塞/待确认** | 无 |
+| **最后更新时间** | 2026-12-10 11:12 |
+
+---
+
+## 二、已确认需求与关键决策（Decision Log）
+
+| 编号 | 决策项 | 已确认结论 | 确认日期 |
+| :--- | :--- | :--- | :--- |
+| D1 | 桌面端技术栈 | Rust 核心 + SwiftUI 原生界面 + `UniFFI` 自动桥接 | 2026-12-10 |
+| D2 | 触发方式（MVP） | 可配置触发，默认「**鼠标左键同一位置连点 3 次**」（支持配置按键、次数 `N`、位置容差与时间窗口） | 2026-12-10 |
+| D3 | 支持题型 | 以选择题（单选、多选、判断）为主，兼顾简答题；**不含带图题目** | 2026-12-10 |
+| D4 | 展示方式 | 1) 直接动态重绘整个 Dock 图标显示大号答案（选择题 `A`/`ABD`/`✓`/`✗`，简答题 `简` 或核心词）；2) 顶部菜单栏同步显示（简答题显示简短要点）；3) Chrome 网页右键菜单显示已识别题目与答案（`T2.5`）；4) 详细解析静默落盘，点击展开（原鼠标悬浮图标提示已于 2026-12-10 按需取消） | 2026-12-10 |
+| D5 | 阶段优先级 | 先跑通 **Phase 1：macOS App 本地完整闭环**（触发 → 截屏 → OCR → DeepSeek → Dock & Menu Bar + 悬浮校验 + 历史解析）；**Phase 2** 再做 Chrome 插件 | 2026-12-10 |
+| D6 | Chrome 插件策略（Phase 2） | 优先读取网页 DOM 文本（更快更准），遇到图片 / Canvas / PDF 自动回退 OCR | 2026-12-10 |
+| D7 | OCR 与截屏方案 | 截屏默认**当前活跃窗口**（可切换全屏/框选区域）；OCR 使用 macOS 原生 Apple `Vision`（`VNRecognizeTextRequest`），免费、离线、中英文精度高 | 2026-12-10 |
+| D8 | AI 接入规范 | OpenAI 兼容协议（自定义 Base URL / API Key / Model，默认示例适配 DeepSeek），Key 存入 macOS Keychain | 2026-12-10 |
+
+---
+
+## 三、分阶段开发计划表
+
+状态图例：`[ ] 待开始` ｜ `[/] 进行中` ｜ `[x] 已完成` ｜ `[!] 阻塞/待确认`
+
+### Phase 0：文档建档与工程脚手架
+
+| 任务ID | 状态 | 所属层 | 任务内容 | 验收标准 | 备注 / 回填 |
+| :--- | :---: | :--- | :--- | :--- | :--- |
+| **T0.1** | `[x]` | Docs | 需求梳理、架构决策落盘，创建 `AGENTS.md` 与 `DEVELOPMENT_PLAN.md` | 文档清晰完整并经用户审阅 | 2026-12-10 已完成初版 |
+| **T0.2** | `[x]` | Infra | 初始化 Git 仓库、`.gitignore` 与标准目录结构（`core/`、`app/`、`scripts/`） | `git status` 干净，目录结构就绪 | 2026-12-10 已完成 |
+| **T0.3** | `[x]` | Rust / FFI | 搭建 `core/` Rust Workspace 与 `UniFFI` 绑定生成流程（含内建 `uniffi-bindgen`） | 一键脚本生成 Swift 绑定与静态库，Rust 单测通过 | 2026-12-10 已完成（`cargo test` 2/2 通过） |
+| **T0.4** | `[x]` | SwiftUI | 搭建 `app/` SwiftUI macOS 工程骨架与 `.app` 打包脚本，成功调用 Rust FFI 示例方法 | 编译产出 `QuestionTools.app`，启动后同时可见 Dock 与 Menu Bar 图标 | 2026-12-10 已完成（`build/QuestionTools.app` 打包成功，`swift test` 2/2 通过） |
+
+---
+
+### Phase 1：macOS 本地完整闭环（MVP）
+
+#### M1：权限引导与触发器（Swift 层）
+
+| 任务ID | 状态 | 所属层 | 任务内容 | 验收标准 | 备注 / 回填 |
+| :--- | :---: | :--- | :--- | :--- | :--- |
+| **T1.1** | `[x]` | Swift | 权限检测与引导模块（屏幕录制 Screen Recording + 辅助功能 Accessibility / 输入监控） | 准确检测权限状态，一键跳转对应系统设置面板，缺失时友好提示 | 2026-12-10 已完成（`PermissionsManager.swift`） |
+| **T1.2** | `[x]` | Swift | 全局鼠标同位置连点触发器（可配置连点次数 `N`、半径容差 px、时间窗口 ms、按键类型与防抖冷却） | 在任意其他应用同位置连点 `N` 次稳定触发识别事件；移动超阈值或超时自动重置 | 2026-12-10 已完成（`TriggerConfig.swift` + `MouseTriggerMonitor.swift`，单测 4/4 通过） |
+
+#### M2：屏幕采集与离线 OCR（Swift 层）
+
+| 任务ID | 状态 | 所属层 | 任务内容 | 验收标准 | 备注 / 回填 |
+| :--- | :---: | :--- | :--- | :--- | :--- |
+| **T1.3** | `[x]` | Swift | 基于 `ScreenCaptureKit` 实现屏幕采集（支持当前活跃窗口 / 全屏 / 自定义框选区域） | 触发后 300ms 内完成清晰截屏且不闪烁、不抢当前窗口焦点 | 2026-12-10 已完成（`ScreenCaptureService.swift` + `RegionSelectorWindow.swift`） |
+| **T1.4** | `[x]` | Swift | 基于 Apple `Vision` (`VNRecognizeTextRequest`) 实现中英文离线 OCR 与按阅读顺序排版 | 能准确提取常见中文/英文题干与选项文本，按从上到下、从左到右输出 | 2026-12-10 已完成（`VisionOCRService.swift` + `OCRLayoutFormatter.swift`，单测通过） |
+
+#### M3：核心业务、AI 推理与本地存储（Rust 层）
+
+| 任务ID | 状态 | 所属层 | 任务内容 | 验收标准 | 备注 / 回填 |
+| :--- | :---: | :--- | :--- | :--- | :--- |
+| **T1.5** | `[x]` | Rust + Swift | 应用配置模型持久化（JSON）与 API Key Keychain 安全存取桥接 | 重启应用配置保留；API Key 不明文写入普通配置文件 | 2026-12-10 已完成（`config_store.rs` + `KeychainStore.swift`） |
+| **T1.6** | `[x]` | Rust | OCR 文本清洗、题干/选项预处理、归一化哈希去重与本地结果缓存 | 同一题目连续触发直接命中缓存，避免重复消耗 AI Token（支持强制重试） | 2026-12-10 已完成（`ocr_clean.rs` + `engine.rs`，单测通过） |
+| **T1.7** | `[x]` | Rust | OpenAI 兼容 HTTP 客户端（支持 DeepSeek 等自定义 URL/Model/Key/Prompt/超时）与结构化输出解析 | 稳定解析 `question_type`、`short_answer`、`explanation`；异常时返回明确错误码 | 2026-12-10 已完成（`ai_client.rs`，兼容 `<think>` 与 Markdown JSON，Mock HTTP 单测通过） |
+| **T1.8** | `[x]` | Rust | SQLite 本地历史记录与解析库（新增、分页查询、关键词搜索、收藏错题、删除/清空） | 历史记录落盘可靠，Rust 单元测试覆盖核心 CRUD | 2026-12-10 已完成（`storage.rs` bundled SQLite，单测通过） |
+
+#### M4：静默展示与原生 UI（SwiftUI / AppKit 层）
+
+| 任务ID | 状态 | 所属层 | 任务内容 | 验收标准 | 备注 / 回填 |
+| :--- | :---: | :--- | :--- | :--- | :--- |
+| **T1.9** | `[x]` | Swift / AppKit | `NSDockTile` 动态重绘引擎（支持待机、识别中动画/指示、大号高对比度答案 `A`/`ABD`/`✓`/`✗`/`简`或核心词、失败状态） | 不抢焦点实时更新整个 Dock 图标，大号字体清晰易读 | 2026-12-10 已完成（`DockIconRenderer.swift`） |
+| **T1.9b** | `[-]` | Swift / AppKit | ~~Dock 图标 & 菜单栏悬浮 OCR 完整题目校验浮窗~~ | ~~已取消~~ | 2026-12-10 按用户要求取消并移除 `DockHoverPreviewController.swift` 及相关配置项 |
+| **T1.10** | `[x]` | Swift / SwiftUI | 顶部菜单栏（Menu Bar）同步展示与快捷下拉菜单（显示最新结论、摘要解析、暂停/恢复触发、打开主窗口/设置） | 与 Dock 状态严格实时同步；Dock 自动隐藏时仍可无干扰查看 | 2026-12-10 已完成（`AppDelegate.swift` 动态菜单 + 同步标题） |
+| **T1.11** | `[x]` | SwiftUI | 设置界面（AI 模型配置与连通性测试、触发参数配置、采集模式、Dock/Menu Bar 样式配置） | 所有配置即时生效，提供「测试连接」验证 DeepSeek 等模型可用性 | 2026-12-10 已完成（`SettingsView.swift`，含 DeepSeek/OpenAI/Ollama 预设） |
+| **T1.12** | `[x]` | SwiftUI | 历史记录与完整解析复盘窗口（列表 + 详情 + 原 OCR 文本 + 搜索/收藏） | 默认静默不弹出；点击 Dock 图标或菜单栏项时展示完整解析 | 2026-12-10 已完成（`HistoryReviewView.swift`） |
+
+#### M5：联调、测试与验证
+
+| 任务ID | 状态 | 所属层 | 任务内容 | 验收标准 | 备注 / 回填 |
+| :--- | :---: | :--- | :--- | :--- | :--- |
+| **T1.13** | `[x]` | Rust + Swift | Rust 单元测试 + macOS 真机端到端闭环验证（连点触发 → 截屏 → OCR → DeepSeek → Dock/Menu Bar → 历史复盘） | 核心链路全通，无明显内存泄漏、焦点抢占或 UI 卡顿 | 2026-12-10 用户真机验证满意，Phase 1 闭环达成 |
+
+---
+
+### Phase 2：Chrome 浏览器插件协同（MVP 完成后启动）
+
+| 任务ID | 状态 | 所属层 | 任务内容 | 验收标准 | 备注 / 回填 |
+| :--- | :---: | :--- | :--- | :--- | :--- |
+| **T2.1** | `[x]` | Rust | 本地轻量 HTTP/WebSocket 服务（监听 `127.0.0.1` + 本地 Token 鉴权），暴露题目识别接口 | 仅允许本机访问，与 macOS 主程序共享去重缓存、AI 引擎与 Dock/Menu Bar 状态 | 2026-12-10 已完成（`local_bridge.rs` + `BridgeDelegate`，单测通过） |
+| **T2.2** | `[x]` | Extension | Chrome Manifest V3 插件工程骨架（Popup 状态、开关、本地服务连接状态） | Chrome 加载开发者扩展后可成功握手连接本地 App | 2026-12-10 已完成（`extension/` MV3，含图标与 Popup） |
+| **T2.3** | `[x]` | Extension | 网页内容提取器（优先读取 DOM 文字；遇到图片/Canvas/PDF 自动回退截图交给本地 OCR） | 文本网页直接提取免 OCR；Canvas/PDF 页面自动降级 OCR 正常出结果 | 2026-12-10 已完成（`extension/content.js` + `background.js` + `VisionOCRService` 同步回退） |
+| **T2.4** | `[x]` | Full Stack | 双端防冲突协同（Chrome 活跃时插件优先处理，其他应用由 macOS 屏幕采集接管） | Chrome 内触发不会导致插件与系统截屏重复请求两次 AI | 2026-12-10 已完成（350ms Chrome 优先让位窗口 + 受限页自动兜底截屏） |
+| **T2.5** | `[x]` | Extension | 网页右键菜单（`contextMenus`）展示已识别题目与参考答案（仅在插件启用且识别完成后显示，一级菜单直接展示答案+题干预览，子菜单分行展示完整题目、答案与解析摘要，支持复制与重算） | 题目识别完成后在网页任意位置右击，菜单直接显示答案与题目，无弹窗打断 | 2026-12-10 已完成并验证（`manifest.json` + `background.js` + `content.js`） |
+| **T2.6** | `[x]` | Release | macOS `arm64` Release `.dmg` 安装包（内置 `AppIcon.icns`、`chrome-extension/` 资源、App 内一键导出并在 Finder 打开插件目录、`Applications` 软链与 `安装说明.txt`） | 产出可直接拷贝到另一台 M 系列 Mac 安装的 `.dmg` 镜像并挂载验包通过 | 2026-12-10 已完成（产出 `build/QuestionTools-0.1.0-arm64.dmg`，仅 3.7 MB，`codesign --verify` 严格校验通过） |
+
+---
+
+## 四、进度与上下文回填日志（Progress Log）
+
+* **2026-12-10 11:12**
+  * **完成 `T2.6`（macOS Apple Silicon Release `.dmg` 安装包 + 内置 Chrome 拓展）**：
+    * [AppState.swift](./app/Sources/QuestionToolsApp/AppState.swift) 与 [SettingsView.swift](./app/Sources/QuestionToolsApp/SettingsView.swift) 新增「导出并打开 Chrome 插件目录」按钮，可将 `.app/Contents/Resources/chrome-extension/` 一键同步导出至 `~/Library/Application Support/QuestionTools/chrome-extension/` 并在 Finder 定位（同时复制路径），解决 Chrome 文件选择器无法直接进入 `.app` 内部的问题。
+    * [build-app.sh](./scripts/build-app.sh) 升级支持自动生成多分辨率原生 `AppIcon.icns` 并将 `extension/` 完整内置进 `QuestionTools.app/Contents/Resources/chrome-extension/`。
+    * 新增 [build-dmg.sh](./scripts/build-dmg.sh)，执行 Release 编译并产出压缩镜像 `build/QuestionTools-0.1.0-arm64.dmg`（3.7 MB），内含 `QuestionTools.app`、`Applications` 快捷方式、`Chrome插件/` 副本及 `安装说明.txt`。
+    * 验包结果：实机挂载 `.dmg` 校验目录结构完整、`codesign --verify --deep --strict` 通过、`swift test` 9/9 通过。
+* **2026-12-10 11:03**
+  * **按用户要求取消并彻底移除鼠标悬浮图标提示（`T1.9b`）**：
+    * 删除 `app/Sources/QuestionToolsApp/DockHoverPreviewController.swift`；清理 `AppState.swift`、`SettingsView.swift`、`HistoryReviewView.swift`、`LocalBridgeAdapter.swift`、`scripts/build-app.sh`、`extension/README.md` 及 Rust `AppConfig.dock_hover_preview_enabled`（旧 `config.json` 反序列化自动忽略未知字段，保持向前兼容）。
+    * 重新构建签名 `build/QuestionTools.app`，同步更新 `AGENTS.md` 与 `DEVELOPMENT_PLAN.md`。
+* **2026-12-10 10:56**
+  * **完成 `T2.5`（Chrome 网页右键菜单实时展示已识别题目与答案）**：
+    * [manifest.json](./extension/manifest.json) 新增 `contextMenus` 权限。
+    * [background.js](./extension/background.js) 实现串行化 `syncContextMenu`：仅在插件启用且题目识别完成后生成唯一顶级右键菜单项（直接在网页一级右键菜单显示 `答案 ｜ 题干预览`，悬停展开子菜单分行展示完整题目+选项、参考答案、解析摘要，以及「复制题目、答案与解析」「重新识别当前页」「隐藏本次右键显示」）；同时处理了 Chrome `%s` 百分号转义（`%` → `%%`）及与 macOS 客户端最新结果的自动同步。
+    * [content.js](./extension/content.js) 新增 `COPY_TEXT_TO_CLIPBOARD` 剪贴板写入支持（兼容 `navigator.clipboard` 与 `execCommand` 兜底）。
+    * 验证：`manifest.json` 校验、`node --check` 全部 JS 语法检查、以及模拟 `chrome.contextMenus` 单元测试全部通过。
+* **2026-12-10 10:39**
+  * **Phase 1 真机验收完成（`T1.13`）& Phase 2 Chrome 浏览器插件协同（`T2.1`–`T2.4`）全部开发完成并验证通过**：
+    * **Rust 本地桥接服务（`T2.1`）**：新增 [local_bridge.rs](./core/question-tools-core/src/local_bridge.rs)（基于 `tiny_http` 仅监听 `127.0.0.1:17653`，带自动生成/可重置的本地鉴权 Token 与 CORS 支持），提供 `/health`、`/v1/status`、`/v1/chrome/heartbeat`、`/v1/solve-dom`、`/v1/solve-screenshot` 接口；通过 UniFFI `BridgeDelegate` 回调实时驱动 macOS Dock / 菜单栏 / 悬浮校验窗 / 历史库，并在截图回退时同步调用 Swift Apple `Vision` OCR。
+    * **macOS 双端协同与设置页（`T2.4`）**：新增 [LocalBridgeAdapter.swift](./app/Sources/QuestionToolsApp/LocalBridgeAdapter.swift)，扩展 [VisionOCRService.swift](./app/Sources/QuestionToolsApp/VisionOCRService.swift)、[AppState.swift](./app/Sources/QuestionToolsApp/AppState.swift) 与 [SettingsView.swift](./app/Sources/QuestionToolsApp/SettingsView.swift)；当 Chrome 在前台且插件在线时，macOS 端给予 350ms 优先让位窗口（防止重复请求 AI），若为 `file://` PDF 等插件受限页则自动兜底走系统截屏 OCR。
+    * **Chrome Manifest V3 插件（`T2.2` / `T2.3`）**：创建零构建依赖的 [extension/](./extension/)（`manifest.json`、`background.js`、`content.js`、`popup.html/css/js`、`icons/`、`README.md`），自动同步 macOS 连点触发配置，智能识别普通网页 DOM 题干与选项，遇到 PDF / Canvas / 图片 / 稀疏 DOM 自动回退 `captureVisibleTab` 交由本地 Apple Vision OCR。
+    * **全量自动化验证**：`extension/manifest.json` 校验通过、`node --check` 全部 JS 语法通过、`cargo test` **7/7 通过**、`swift test` **9/9 通过**、`./scripts/build-app.sh debug` 已打包最新 `build/QuestionTools.app`。
+* **2026-12-10 10:20**
+  * **Phase 1 — M3 & M4（`T1.5`–`T1.12`）全部完成并完成全量构建测试**：
+    * **Rust 核心层（`T1.5`–`T1.8`）**：
+      * [config_store.rs](./core/question-tools-core/src/config_store.rs)：原子读写 `config.json` 持久化配置（不含 API Key）。
+      * [ocr_clean.rs](./core/question-tools-core/src/ocr_clean.rs)：OCR 清洗 + 忽略标点与空白抖动的 SHA-256 归一化去重哈希。
+      * [ai_client.rs](./core/question-tools-core/src/ai_client.rs)：OpenAI 兼容客户端（`reqwest` + `rustls-tls`），兼容 DeepSeek/OpenAI/Ollama URL、`<think>` 思考标签、Markdown JSON 围栏与各题型标签规范化（`A`/`ABD`/`✓`/`✗`/`简`），并支持连通性延迟测试。
+      * [storage.rs](./core/question-tools-core/src/storage.rs)：内嵌 SQLite（`rusqlite` bundled）本地缓存查询、历史分页/关键词搜索、收藏错题、单删与保留收藏清空。
+      * [engine.rs](./core/question-tools-core/src/engine.rs)：线程安全 `QuestionEngine` UniFFI 对象，网络请求期间不持数据库锁。
+    * **macOS 原生界面与静默展示层（`T1.9`–`T1.12`）**：
+      * [KeychainStore.swift](./app/Sources/QuestionToolsApp/KeychainStore.swift)：API Key 存入 macOS Keychain。
+      * [DockHoverPreviewController.swift](./app/Sources/QuestionToolsApp/DockHoverPreviewController.swift)：`T1.9b` 通过辅助功能定位 Dock 中本应用图标坐标 + 不抢焦点 `.nonactivatingPanel` 展示完整 OCR 原文校验窗（同时支持顶部菜单栏原生悬浮与滚动查看）。
+      * [AppDelegate.swift](./app/Sources/QuestionToolsApp/AppDelegate.swift)：顶部菜单栏同步展示与动态下拉菜单（最新结论、摘要解析、强制重算、暂停/恢复、打开设置）。
+      * [SettingsView.swift](./app/Sources/QuestionToolsApp/SettingsView.swift) 与 [HistoryReviewView.swift](./app/Sources/QuestionToolsApp/HistoryReviewView.swift)：完整设置页（含 DeepSeek/OpenAI/Ollama 预设与连通性测试）及双栏历史复盘页（搜索、收藏、复制解析、原始 OCR 对照）。
+    * **自动化验证**：`cargo test` **6/6 通过**（含本地 Mock HTTP 端到端与缓存命中验证），`swift test` **8/8 通过**，`./scripts/build-app.sh debug` 已打包签名完整 MVP 版 `build/QuestionTools.app`。
+  * **下一步**：请用户执行 `open build/QuestionTools.app` 进行 `T1.13` 真机端到端实测（授予权限 + 填写 DeepSeek API Key + 实测连点识别、Dock 悬浮 OCR 校验与解析复盘）；验收通过或微调后启动 **Phase 2（Chrome 插件协同）**。
+* **2026-12-10 10:13**
+  * **Phase 1 — M1 & M2（`T1.1`–`T1.4`）全部完成并验证通过**：
+    * 新增可测试模块 `QuestionToolsKit`（[TriggerConfig.swift](./app/Sources/QuestionToolsKit/TriggerConfig.swift)、[OCRLayoutFormatter.swift](./app/Sources/QuestionToolsKit/OCRLayoutFormatter.swift)），将连点判定状态机与 OCR 阅读顺序排版抽离为纯逻辑并通过单元测试。
+    * 完成 `T1.1` [PermissionsManager.swift](./app/Sources/QuestionToolsApp/PermissionsManager.swift)：实时检测辅助功能与屏幕录制权限、每 2 秒自动刷新、一键发起系统授权并跳转对应设置页。
+    * 完成 `T1.2` [MouseTriggerMonitor.swift](./app/Sources/QuestionToolsApp/MouseTriggerMonitor.swift)：默认「鼠标左键同位置连点 3 次」，支持自定义按键、次数、容差半径、时间窗口与冷却防抖，且默认忽略本应用内点击防止误触。
+    * 完成 `T1.3` [ScreenCaptureService.swift](./app/Sources/QuestionToolsApp/ScreenCaptureService.swift) 与 [RegionSelectorWindow.swift](./app/Sources/QuestionToolsApp/RegionSelectorWindow.swift)：基于 `SCScreenshotManager` 实现活跃窗口（按点击坐标精确定位窗口）/ 全屏 / 拖拽框选固定区域三模式无闪烁截屏。
+    * 完成 `T1.4` [VisionOCRService.swift](./app/Sources/QuestionToolsApp/VisionOCRService.swift)：基于 Apple `VNRecognizeTextRequest`（中简/中繁/英文精确模式 + 自动语言检测）实现离线 OCR，并结合 `OCRLayoutFormatter` 与 Rust `normalize_ocr_text` 规整输出。
+    * 验证：`cd app && swift test` **7/7 全部通过**，`./scripts/build-app.sh debug` 成功重新打包签名 `build/QuestionTools.app`。
+  * **下一步**：进入 **Phase 1 — M3（`T1.5`–`T1.8`）**：Rust 核心配置持久化 + Swift Keychain、题目去重缓存、OpenAI 兼容（DeepSeek）客户端与结构化解析、SQLite 历史库。
+* **2026-12-10 10:08**
+  * **Phase 0（`T0.2`–`T0.4`）全部完成并验证通过**：
+    * 初始化 Git 仓库、`.gitignore` 与 `core/`、`app/`、`scripts/` 目录。
+    * 搭建 `core/` Rust Workspace（`question-tools-core` + 内建 `uniffi-bindgen` 0.28），实现 `core_health_check`、`normalize_ocr_text` 与核心 FFI 类型，`cargo test` 2/2 通过。
+    * 搭建 `app/` SwiftPM 原生 SwiftUI 应用（含 `QuestionToolsCoreFFI`、`QuestionToolsCore`、`QuestionToolsApp` 及 `QuestionToolsCoreTests`），实现初版 `DockIconRenderer` 动态大字重绘与顶部菜单栏同步。
+    * 创建 [scripts/build-rust.sh](./scripts/build-rust.sh) 与 [scripts/build-app.sh](./scripts/build-app.sh)，成功打包签名产出 `build/QuestionTools.app`，且 `cd app && swift test` 跨 FFI 集成测试 2/2 通过。
+    * 已将构建与测试命令补充至 [AGENTS.md](./AGENTS.md)。
+  * **下一步**：进入 **Phase 1 — M1/M2（`T1.1`–`T1.4`）**：系统权限检测引导、左键同位置连点 3 次全局触发器、`ScreenCaptureKit` 窗口/屏幕采集、Apple `Vision` 离线 OCR。
+* **2026-12-10 10:04**
+  * 用户确认全部 MVP 交互细节：默认**左键同位置连点 3 次**；选择题大号显示 `A`/`ABD`/`✓`/`✗`，简答题 Dock 显示 `简`（或 2–3 字核心词）、菜单栏显示简短要点；新增**鼠标悬浮 Dock 图标显示完整 OCR 题目文本用于校验识别准确性**（任务 `T1.9b`）。
+* **2026-12-10 10:01**
+  * 完成本地环境检查：macOS 15.7.3 (`arm64`)、Rust `1.94.0`、Swift `6.2.3`、Xcode `26.2`、`git` 均已就绪；未安装 `xcodegen` 与全局 `uniffi-bindgen`（将采用 SwiftPM + workspace 内建 `uniffi-bindgen` 方案，零额外全局依赖）。
+  * 完成 `T0.1`：更新 [AGENTS.md](./AGENTS.md) 并创建本计划表 [DEVELOPMENT_PLAN.md](./DEVELOPMENT_PLAN.md)。
+  * 下一步：向用户同步 3 个关键体验/技术细节后，立即启动 Phase 0 脚手架搭建（`T0.2` – `T0.4`）。
+
+---
+
+## 五、技术备忘与风险跟踪
+
+1. **Dock 图标悬浮预览实现边界（`T1.9b`）**：macOS 系统进程 `Dock` 独立渲染 `NSDockTile`，不直接向宿主进程发送 `mouseEntered` 事件。我们将复用已授权的辅助功能（Accessibility）权限读取 `com.apple.dock` 中本应用 `AXApplicationDockItem` 的实时屏幕位置，在鼠标悬浮停顿后弹出不抢焦点的浮动 `NSPanel` 展示完整 OCR 原文，移开自动隐藏；若未授辅助功能或 Dock 被隐藏，顶部菜单栏图标的原生悬浮预览无缝兜底。
+2. **左键连点 3 次的副作用**：在普通文本区域连点左键 3 次会触发系统的「选中整段」，属于系统默认行为；设置页将保留触发按键（左/右/中键）、连点次数、时间窗口与容差半径可配，便于随时按需调整。
+3. **TCC 权限与本地开发签名**：macOS 录屏权限与辅助功能权限绑定 `.app` 的 Bundle ID 与签名标识。打包脚本已固定 Bundle ID（`com.questiontools.app`），便于开发阶段稳定测试权限。
