@@ -139,6 +139,8 @@ cat > "${CONTENTS_DIR}/Info.plist" << 'EOF'
     <string>1</string>
     <key>LSMinimumSystemVersion</key>
     <string>14.0</string>
+    <key>LSUIElement</key>
+    <true/>
     <key>NSHighResolutionCapable</key>
     <true/>
     <key>NSScreenCaptureUsageDescription</key>
@@ -150,6 +152,31 @@ cat > "${CONTENTS_DIR}/Info.plist" << 'EOF'
 EOF
 
 echo "==> [6/6] Code signing ${APP_BUNDLE}..."
-codesign --force --deep --sign - "${APP_BUNDLE}"
+SIGN_IDENTITY="${CODESIGN_IDENTITY:-}"
+if [[ -z "${SIGN_IDENTITY}" ]]; then
+  # 优先使用固定开发/发布证书签名，使 macOS 按 Bundle ID + 证书稳定记住权限，避免每次重编重授权限
+  SIGN_IDENTITY="$(
+    security find-identity -v -p codesigning 2>/dev/null \
+      | awk '/"Developer ID Application:/ {print $2; exit}'
+  )"
+fi
+if [[ -z "${SIGN_IDENTITY}" ]]; then
+  SIGN_IDENTITY="$(
+    security find-identity -v -p codesigning 2>/dev/null \
+      | awk '/"Apple Development:/ {print $2; exit}'
+  )"
+fi
+if [[ -z "${SIGN_IDENTITY}" ]]; then
+  SIGN_IDENTITY="-"
+  echo "    (No local Developer/Apple Development certificate found; falling back to ad-hoc signing)"
+else
+  SIGN_LABEL="$(
+    security find-identity -v -p codesigning 2>/dev/null \
+      | awk -v id="${SIGN_IDENTITY}" '$2 == id {sub(/^.*"/, ""); sub(/"$/, ""); print; exit}'
+  )"
+  echo "    Using signing identity: ${SIGN_LABEL:-$SIGN_IDENTITY}"
+fi
+
+codesign --force --deep --sign "${SIGN_IDENTITY}" "${APP_BUNDLE}"
 
 echo "==> Build complete: ${APP_BUNDLE}"

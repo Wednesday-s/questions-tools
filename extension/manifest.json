@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "QuestionTools 学习辅助协同插件",
   "version": "0.1.0",
-  "description": "与 QuestionTools macOS 客户端协同：优先提取网页 DOM 题目文本，遇到图片 / Canvas / PDF 自动回退本地离线 OCR，静默展示至 Dock 与菜单栏。",
+  "description": "与 QuestionTools macOS 客户端协同：多题页精准提取当前点击题目 DOM（图片 / Canvas / PDF 自动回退本地离线 OCR），静默展示至顶部菜单栏与网页右键菜单。",
   "permissions": [
     "activeTab",
     "storage",

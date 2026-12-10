@@ -237,25 +237,44 @@ struct SettingsView: View {
     }
 
     private var displayAndCacheSection: some View {
-        GroupBox("静默展示与本地缓存（T1.6 / T1.9）") {
+        GroupBox("顶部菜单栏展示与本地缓存（纯菜单栏模式 · 无 Dock 图标）") {
             VStack(alignment: .leading, spacing: 10) {
                 Toggle("开启同题去重缓存（同一题目秒出结果，不重复消耗 AI Token）", isOn: $state.enableCache)
                     .onChange(of: state.enableCache) { _, _ in
                         state.persistConfig(showToast: false)
                     }
 
+                HStack(spacing: 12) {
+                    Text("菜单栏显示风格：")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Picker("", selection: $state.menuBarDisplayMode) {
+                        ForEach(MenuBarDisplayMode.allCases) { mode in
+                            Text(mode.displayName).tag(mode)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .frame(maxWidth: 340)
+                }
+
+                Text("支持两种单色低调风格随时一键切换（隐藏 Dock 图标，识别中均为转圈动画）：「趣味手势」用握拳表示待机、1~4 根手指表示 A~D / 对错（多选并排多手势）；「极简数字」用 0 表示待机、1~4 数字组合表示答案。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+
                 Divider()
 
                 HStack(spacing: 8) {
-                    Text("Dock 效果预览：")
+                    Text("菜单栏预览：")
                         .font(.caption)
                         .foregroundStyle(.secondary)
-                    Button("待机") { state.applyDisplay(style: .idle, menuBarText: "QT · 就绪") }
-                    Button("识别中") { state.applyDisplay(style: .loading, menuBarText: "QT · 识别中…") }
-                    Button("单选 A") { state.applyDisplay(style: .answer("A", isShortAnswer: false), menuBarText: "答案: A") }
-                    Button("多选 ABD") { state.applyDisplay(style: .answer("ABD", isShortAnswer: false), menuBarText: "答案: ABD") }
-                    Button("判断 ✓") { state.applyDisplay(style: .answer("✓", isShortAnswer: false), menuBarText: "答案: 正确 ✓") }
-                    Button("简答题") { state.applyDisplay(style: .answer("简", isShortAnswer: true), menuBarText: "简: 核心要点") }
+                    Button("待机") { state.applyDisplay(style: .idle, menuBarText: "0") }
+                    Button("识别中(转圈)") { state.applyDisplay(style: .loading, menuBarText: "") }
+                    Button("A / 对 (1)") { state.applyDisplay(style: .answer("1", isShortAnswer: false), menuBarText: "1") }
+                    Button("B / 错 (2)") { state.applyDisplay(style: .answer("2", isShortAnswer: false), menuBarText: "2") }
+                    Button("C (3)") { state.applyDisplay(style: .answer("3", isShortAnswer: false), menuBarText: "3") }
+                    Button("D (4)") { state.applyDisplay(style: .answer("4", isShortAnswer: false), menuBarText: "4") }
+                    Button("多选 ABD (124)") { state.applyDisplay(style: .answer("124", isShortAnswer: false), menuBarText: "124") }
+                    Button("简答题") { state.applyDisplay(style: .answer("三次握手", isShortAnswer: true), menuBarText: "三次握手") }
                 }
                 .controlSize(.small)
             }

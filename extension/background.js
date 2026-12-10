@@ -222,7 +222,7 @@ function syncContextMenu(outcome, enabled, isSolving = false) {
       await createContextMenuItem({
         id: "qt-re-solve",
         parentId: "qt-root",
-        title: "重新识别当前页（跳过缓存）",
+        title: "重新识别此题（跳过缓存）",
         contexts: ["all"]
       });
 
@@ -659,7 +659,7 @@ async function solveViaBridge({ mode, text, reason, pageTitle, pageUrl, tabWindo
   }
 }
 
-async function handleManualTabSolve(forceOcr, forceRefresh = false) {
+async function handleManualTabSolve(forceOcr, forceRefresh = false, preferLastContext = false) {
   const [activeTab] = await chrome.tabs.query({ active: true, currentWindow: true });
   if (!activeTab || !activeTab.id) {
     return { ok: false, error: "未找到当前活跃标签页" };
@@ -682,7 +682,8 @@ async function handleManualTabSolve(forceOcr, forceRefresh = false) {
   try {
     const extracted = await chrome.tabs.sendMessage(activeTab.id, {
       type: "EXTRACT_PAGE_QUESTION",
-      strategy: effectiveStrategy
+      strategy: effectiveStrategy,
+      preferLastContext
     });
     if (extracted && extracted.mode === "dom" && extracted.text) {
       return solveViaBridge({
@@ -739,7 +740,7 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   }
 
   if (id === "qt-re-solve") {
-    await handleManualTabSolve(false, true);
+    await handleManualTabSolve(false, true, true);
     return;
   }
 

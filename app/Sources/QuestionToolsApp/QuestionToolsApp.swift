@@ -5,11 +5,10 @@ struct QuestionToolsApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
 
     var body: some Scene {
-        WindowGroup("QuestionTools") {
-            MainWindowView(state: AppState.shared, permissions: AppState.shared.permissions)
-                .frame(minWidth: 780, minHeight: 560)
+        // 主窗口由 AppDelegate 统一托管，确保隐藏 Dock 图标（LSUIElement）模式下关闭窗口仅隐藏至顶部菜单栏
+        Settings {
+            EmptyView()
         }
-        .defaultSize(width: 920, height: 640)
     }
 }
 

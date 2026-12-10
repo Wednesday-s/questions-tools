@@ -8,11 +8,11 @@
 
 | 字段 | 当前值 |
 | :--- | :--- |
-| **当前阶段** | 全部开发、稳定性修复（窗口激活 + Chrome 实时长轮询同步）与 Release `.dmg` 打包完成 |
+| **当前阶段** | 全部开发与体验增强完成（含 Chrome 多题精准单题定位 + 纯菜单栏隐藏 Dock 模式 + Release `.dmg`） |
 | **进行中任务** | 无 |
-| **已完成进度** | 24 / 24 有效任务全部完成 |
+| **已完成进度** | 26 / 26 有效任务全部完成 |
 | **当前阻塞/待确认** | 无 |
-| **最后更新时间** | 2026-12-10 11:43 |
+| **最后更新时间** | 2026-12-10 14:31 |
 
 ---
 
@@ -23,7 +23,7 @@
 | D1 | 桌面端技术栈 | Rust 核心 + SwiftUI 原生界面 + `UniFFI` 自动桥接 | 2026-12-10 |
 | D2 | 触发方式（MVP） | 可配置触发，默认「**鼠标左键同一位置连点 3 次**」（支持配置按键、次数 `N`、位置容差与时间窗口） | 2026-12-10 |
 | D3 | 支持题型 | 以选择题（单选、多选、判断）为主，兼顾简答题；**不含带图题目** | 2026-12-10 |
-| D4 | 展示方式 | 1) 直接动态重绘整个 Dock 图标显示大号答案（选择题 `A`/`ABD`/`✓`/`✗`，简答题 `简` 或核心词）；2) 顶部菜单栏同步显示（简答题显示简短要点）；3) Chrome 网页右键菜单显示已识别题目与答案（`T2.5`）；4) 详细解析静默落盘，点击展开（原鼠标悬浮图标提示已于 2026-12-10 按需取消） | 2026-12-10 |
+| D4 | 展示方式 | 1) **隐藏 macOS Dock 图标**（纯菜单栏后台常驻 `LSUIElement`），在**顶部菜单栏（Menu Bar）**以专属图标 + 简洁答案文字同步展示（待机仅显示极简图标，识别中/出结果/异常动态变色并显示答案与简答要点），点击图标进行全部管理操作；2) Chrome 网页右键菜单与扩展图标角标实时显示已识别题目与答案（`T2.5`/`T2.7`）；3) 详细解析静默落盘，从菜单栏点击展开复盘（原 Dock 图标显示与悬浮提示均已按需取消） | 2026-12-10 |
 | D5 | 阶段优先级 | 先跑通 **Phase 1：macOS App 本地完整闭环**（触发 → 截屏 → OCR → DeepSeek → Dock & Menu Bar + 悬浮校验 + 历史解析）；**Phase 2** 再做 Chrome 插件 | 2026-12-10 |
 | D6 | Chrome 插件策略（Phase 2） | 优先读取网页 DOM 文本（更快更准），遇到图片 / Canvas / PDF 自动回退 OCR | 2026-12-10 |
 | D7 | OCR 与截屏方案 | 截屏默认**当前活跃窗口**（可切换全屏/框选区域）；OCR 使用 macOS 原生 Apple `Vision`（`VNRecognizeTextRequest`），免费、离线、中英文精度高 | 2026-12-10 |
@@ -100,11 +100,36 @@
 | **T2.5** | `[x]` | Extension | 网页右键菜单（`contextMenus`）展示已识别题目与参考答案（仅在插件启用且识别完成后显示，一级菜单直接展示答案+题干预览，子菜单分行展示完整题目、答案与解析摘要，支持复制与重算） | 题目识别完成后在网页任意位置右击，菜单直接显示答案与题目，无弹窗打断 | 2026-12-10 已完成并验证（`manifest.json` + `background.js` + `content.js`） |
 | **T2.6** | `[x]` | Release | macOS `arm64` Release `.dmg` 安装包（内置 `AppIcon.icns`、`chrome-extension/` 资源、App 内一键导出并在 Finder 打开插件目录、`Applications` 软链与 `安装说明.txt`） | 产出可直接拷贝到另一台 M 系列 Mac 安装的 `.dmg` 镜像并挂载验包通过 | 2026-12-10 已完成（产出 `build/QuestionTools-0.1.0-arm64.dmg`，仅 3.7 MB，`codesign --verify` 严格校验通过） |
 | **T2.7** | `[x]` | Full Stack | 修复 Chrome 插件右键菜单与图标角标非实时同步 Bug（Rust 增加单调版本号 `revision` + `GET /v1/events/wait` 长轮询推送；macOS 端触发/完成/异常实时广播；Chrome 插件统一 `applyRealtimeState` 同步刷新角标与右键菜单） | 无论在 Chrome 还是 macOS 端触发（含命中缓存与强制重算），插件图标角标与网页右键菜单在 50ms 内实时同步更新 | 2026-12-10 已修复并验证（Rust 7/7、Swift 9/9、Chrome 同步单测通过，已重打 Release `.dmg`） |
+| **T2.8** | `[x]` | Extension | 优化 Chrome 多题页面 DOM 精准提取（方案 1「点哪道解哪道」：防止向上爬到多题列表大容器、支持判断题/简答题/无字母选项、点空白处按坐标就近匹配、右键重算锁定右击题目、支持整题划选优先且不被三击误选劫持） | 一页多题场景下，点哪道题（含选择/判断/简答/题旁空白/右键重算）均精准只提取该道题 | 2026-12-10 已完成并通过 7 场景多题 DOM 自动化测试 |
+| **T2.9** | `[x]` | Swift / AppKit | 隐藏 macOS Dock 图标（`LSUIElement` + `.accessory`），升级顶部菜单栏专属状态图标与完整管理下拉菜单，主窗口独立托管（关闭隐藏至菜单栏、点击菜单栏随时唤起、支持标准 `⌘C/V/W/Q` 快捷键） | App 启动后不显示 Dock 图标，顶部菜单栏显示清晰图标与实时状态，可完整管理配置/历史/暂停/识别/退出 | 2026-12-10 已完成（`MenuBarIconRenderer.swift` + `AppDelegate.swift` + `LSUIElement`，已重打并校验 Release `.dmg`） |
 
 ---
 
 ## 四、进度与上下文回填日志（Progress Log）
 
+* **2026-12-10 15:03**
+  * **新增顶部菜单栏「趣味单色矢量手势」模式 + 「数字 / 手势」一键切换**：
+    * 升级 [MenuBarIconRenderer.swift](./app/Sources/QuestionToolsApp/MenuBarIconRenderer.swift)：矢量手绘 16×18pt 单色模板手势（`isTemplate = true` 自动适配浅/深色菜单栏）——待机握拳 `✊`（0 指）、1~5 根清晰可数手指（`A/B/C/D/E → 1/2/3/4/5` 指、判断 `对/错 → 1/2` 指）、多选并排显示多个手势并带极淡分隔点防粘连，识别中保留 12 帧平滑转圈动画。
+    * 在 [AppState.swift](./app/Sources/QuestionToolsApp/AppState.swift)、[AppDelegate.swift](./app/Sources/QuestionToolsApp/AppDelegate.swift) 与 [SettingsView.swift](./app/Sources/QuestionToolsApp/SettingsView.swift) 增加「趣味手势 / 极简数字」一键切换与持久化，设置页支持全部手势实时预览。
+    * 已通过 `swift test`（10/10）、固定证书打包最新 Release `.dmg` 并覆盖安装运行。
+* **2026-12-10 14:54**
+  * **升级顶部菜单栏为「极简隐蔽纯数字显示模式」**：
+    * 新增 [MenuBarAnswerFormatter.swift](./app/Sources/QuestionToolsKit/MenuBarAnswerFormatter.swift) 及单元测试：单选 `A/B/C/D → 1/2/3/4`，多选组合 `ABD → 124`，判断 `对/错 → 1/2`，简答题直接显示极简核心词。
+    * 精简 [MenuBarIconRenderer.swift](./app/Sources/QuestionToolsApp/MenuBarIconRenderer.swift) 与 [AppState.swift](./app/Sources/QuestionToolsApp/AppState.swift)：移除全部常驻图标与彩色方块；待机显示 `0`、暂停显示 `-`、识别中显示 12 帧平滑单色矢量转圈动画、出结果仅显示纯数字/核心词（点击即可展开完整答案、解析与管理菜单）；同步更新设置页预览按钮。
+    * 已通过 `swift test`（10/10）、固定证书重打 Release `.dmg` 并直接覆盖安装运行。
+* **2026-12-10 14:40**
+  * **优化打包签名机制（避免每次重装重授系统权限）**：
+    * 升级 [build-app.sh](./scripts/build-app.sh)：支持环境变量 `CODESIGN_IDENTITY` 指定签名身份，未指定时自动按 `Developer ID Application` → `Apple Development` → 匿名签名（`-`）顺序回退；使 macOS TCC 按「Bundle ID + 固定证书身份」持久记住辅助功能、屏幕录制与 Keychain 权限。
+    * 已用本机 `Apple Development` 证书重新打包 Release `.dmg` 并覆盖安装至 `/Applications/QuestionTools.app`。
+* **2026-12-10 14:31**
+  * **完成 `T2.8`（Chrome 多题页面「点哪道解哪道」精准单题提取）**：
+    * 重构 [content.js](./extension/content.js)：改用直接遍历在线 DOM 保留块级换行；新增 `isMultiQuestionContainer`（识别多组 `radio`/`checkbox`、多道独立子题、重复 `A.`/`B.` 选项组、多明确题型头及多简答 `textarea`，同时排除「题干+选项拆成兄弟节点」与「含 `1. 2. 3.` 组合项的单题」误判）；点击某题时严格停在单题边界不再向上爬升进多题列表；点击题目旁空白处按鼠标坐标就近匹配单题；三击触发时防止浏览器原生选中单行劫持完整题目；记录右击目标与坐标，右键菜单点击「重新识别此题（跳过缓存）」直接锁定右击那道题（联动更新 [background.js](./extension/background.js)）。
+    * 验证：7 场景多题 DOM 自动化测试全通（第 2 题选项点击、无字母判断题、简答题、题旁空白坐标匹配、组合项单题、三击单行误选防护、右击重算锁定）。
+  * **完成 `T2.9`（隐藏 macOS Dock 图标，升级纯顶部菜单栏图标与管理体验）**：
+    * [build-app.sh](./scripts/build-app.sh) `Info.plist` 新增 `LSUIElement = true`，[AppDelegate.swift](./app/Sources/QuestionToolsApp/AppDelegate.swift) 切换 `.accessory` 策略并独立托管主窗口（点击关闭按钮或 `⌘W` 仅隐藏至顶部菜单栏不退出，内置标准编辑菜单保障 `⌘C/V/X/A/Z/W/Q` 快捷键原生可用）。
+    * 新增 [MenuBarIconRenderer.swift](./app/Sources/QuestionToolsApp/MenuBarIconRenderer.swift) 并移除 `DockIconRenderer.swift`：待机极简 `Q` 单色模板图标（自适应浅/深色菜单栏），已暂停虚线图标，识别中橙色、选择/判断绿色、简答题紫色、异常红色圆角徽标 + 简洁文字；顶部菜单栏下拉提供完整状态、最新答案/题目/解析预览、恢复极简图标、显示/隐藏主窗口、立即识别、暂停监听、导出 Chrome 插件与退出入口。
+    * 同步更新 [SettingsView.swift](./app/Sources/QuestionToolsApp/SettingsView.swift)、[HistoryReviewView.swift](./app/Sources/QuestionToolsApp/HistoryReviewView.swift)、[build-dmg.sh](./scripts/build-dmg.sh)、[AGENTS.md](./AGENTS.md) 与 [README.md](./README.md)。
+    * 全量验证：`cargo test` 7/7 通过、`swift test` 9/9 通过、Release 打包产出 `build/QuestionTools-0.1.0-arm64.dmg`（3.7 MB），`LSUIElement=true` 与 `codesign --verify --deep --strict` 校验通过。
 * **2026-12-10 11:43**
   * **修复 `T2.7`（Chrome 浏览器插件右键菜单与图标角标非实时同步 Bug）**：
     * 根因定位：1）MV3 `chrome.alarms` 最小轮询间隔被 Chrome 限制在 30–60s，macOS 端识别或缓存命中后插件需等下次闹钟才拉取；2）`syncStatusAndHeartbeat` 同步到新结果时只刷新了右键菜单，漏调 `setActionBadge` 更新图标角标；3）同题命中缓存复用相同 `record.id`，仅比对 `id` 会漏刷新；4）识别中未清空旧右键菜单，易看到上一题旧答案。

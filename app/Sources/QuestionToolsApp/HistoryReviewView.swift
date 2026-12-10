@@ -134,7 +134,7 @@ struct HistoryReviewView: View {
                             .foregroundStyle(.secondary)
                         Text("静默学习辅助已就绪")
                             .font(.title3.weight(.semibold))
-                        Text("触发方式：在其他学习窗口同一位置「\(state.triggerConfig.button.displayName)连点 \(state.triggerConfig.requiredClicks) 次」。\n结果将直接重绘至 Dock 图标并同步到顶部菜单栏，点击 Dock / 菜单栏或网页右键菜单即可查看完整题目与解析。")
+                        Text("触发方式：在其他学习窗口同一位置「\(state.triggerConfig.button.displayName)连点 \(state.triggerConfig.requiredClicks) 次」。\n结果将静默同步至屏幕顶部菜单栏图标与 Chrome 网页右键菜单，点击顶部菜单栏图标可随时管理或查看完整解析。")
                             .font(.callout)
                             .foregroundStyle(.secondary)
                             .multilineTextAlignment(.center)

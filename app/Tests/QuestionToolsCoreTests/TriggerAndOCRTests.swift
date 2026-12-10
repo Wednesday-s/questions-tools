@@ -95,4 +95,47 @@ final class TriggerAndOCRTests: XCTestCase {
             "1. 以下哪项正确？\nA. 选项一 B. 选项二\nC. 选项三"
         )
     }
+
+    func testMenuBarAnswerFormatterStealthDigits() {
+        XCTAssertEqual(
+            MenuBarAnswerFormatter.formatStealthLabel(kind: .singleChoice, dockLabel: "A", menuBarLabel: "答案: A"),
+            "1"
+        )
+        XCTAssertEqual(
+            MenuBarAnswerFormatter.formatStealthLabel(kind: .singleChoice, dockLabel: "B", menuBarLabel: "答案: B"),
+            "2"
+        )
+        XCTAssertEqual(
+            MenuBarAnswerFormatter.formatStealthLabel(kind: .singleChoice, dockLabel: "D", menuBarLabel: "答案: D"),
+            "4"
+        )
+        XCTAssertEqual(
+            MenuBarAnswerFormatter.formatStealthLabel(kind: .multipleChoice, dockLabel: "ABD", menuBarLabel: "答案: ABD"),
+            "124"
+        )
+        XCTAssertEqual(
+            MenuBarAnswerFormatter.formatStealthLabel(kind: .multipleChoice, dockLabel: "DCBA", menuBarLabel: "答案: ABCD"),
+            "1234"
+        )
+        XCTAssertEqual(
+            MenuBarAnswerFormatter.formatStealthLabel(kind: .trueFalse, dockLabel: "✓", menuBarLabel: "答案: 正确 ✓"),
+            "1"
+        )
+        XCTAssertEqual(
+            MenuBarAnswerFormatter.formatStealthLabel(kind: .trueFalse, dockLabel: "✗", menuBarLabel: "答案: 错误 ✗"),
+            "2"
+        )
+        XCTAssertEqual(
+            MenuBarAnswerFormatter.formatStealthLabel(kind: .trueFalse, dockLabel: "t", menuBarLabel: "t"),
+            "1"
+        )
+        XCTAssertEqual(
+            MenuBarAnswerFormatter.formatStealthLabel(kind: .trueFalse, dockLabel: "f", menuBarLabel: "f"),
+            "2"
+        )
+        XCTAssertEqual(
+            MenuBarAnswerFormatter.formatStealthLabel(kind: .shortAnswer, dockLabel: "三次握手", menuBarLabel: "简: TCP 三次握手"),
+            "三次握手"
+        )
+    }
 }

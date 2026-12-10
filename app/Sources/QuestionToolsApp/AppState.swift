@@ -45,11 +45,27 @@ final class AppState: ObservableObject {
         "company.thebrowser.Browser"
     ]
 
+    private static let displayModeDefaultsKey = "qt.menuBarDisplayMode"
+
     @Published var selectedTab: AppTab = .history
     @Published private(set) var health: CoreHealth
-    @Published private(set) var currentDockLabel: String = "Q"
-    @Published private(set) var currentMenuBarText: String = "QT · 就绪"
+    @Published private(set) var currentMenuBarText: String = ""
     @Published private(set) var isRecognizing: Bool = false
+    @Published var menuBarDisplayMode: MenuBarDisplayMode = {
+        if let raw = UserDefaults.standard.string(forKey: "qt.menuBarDisplayMode"),
+           let mode = MenuBarDisplayMode(rawValue: raw)
+        {
+            return mode
+        }
+        return .gesture
+    }() {
+        didSet {
+            UserDefaults.standard.set(menuBarDisplayMode.rawValue, forKey: Self.displayModeDefaultsKey)
+            if !isBootstrapping {
+                applyDisplay(style: lastDisplayedStyle, menuBarText: lastDisplayedText)
+            }
+        }
+    }
 
     // 持久化配置（由 Rust ConfigStore 读写）
     @Published var aiConfig: AiModelConfig = defaultAppConfig().ai
@@ -101,6 +117,10 @@ final class AppState: ObservableObject {
 
     private var statusItem: NSStatusItem?
     private var bridgeStatusTimer: Timer?
+    private var spinnerTimer: Timer?
+    private var spinnerStep: Int = 0
+    private var lastDisplayedStyle: MenuBarBadgeStyle = .idle
+    private var lastDisplayedText: String = "0"
     private var isBootstrapping: Bool = true
     private var hasStartedServices: Bool = false
     private var lastSavedApiKey: String = ""
@@ -147,14 +167,31 @@ final class AppState: ObservableObject {
 
     func attachStatusItem(_ item: NSStatusItem) {
         self.statusItem = item
+        if let button = item.button {
+            button.imagePosition = .noImage
+            button.font = NSFont.monospacedDigitSystemFont(ofSize: 13.5, weight: .medium)
+        }
         if let latest = latestRecord {
             applyRecordDisplay(latest)
         } else {
-            applyDisplay(style: .idle, menuBarText: triggerConfig.enabled ? "QT · 就绪" : "QT · 已暂停")
+            applyIdleOrPausedDisplay()
+        }
+    }
+
+    func clearMenuBarDisplay() {
+        applyIdleOrPausedDisplay()
+    }
+
+    private func applyIdleOrPausedDisplay() {
+        if triggerConfig.enabled {
+            applyDisplay(style: .idle, menuBarText: "0")
+        } else {
+            applyDisplay(style: .paused, menuBarText: "-")
         }
     }
 
     func shutdown() {
+        stopSpinnerAnimation()
         bridgeStatusTimer?.invalidate()
         bridgeStatusTimer = nil
         engine?.stopLocalBridge()
@@ -170,9 +207,9 @@ final class AppState: ObservableObject {
     func applyRuntimeTriggerConfigAndPersist() {
         triggerMonitor.config = triggerConfig
         if !triggerConfig.enabled && !isRecognizing {
-            applyDisplay(style: .idle, menuBarText: "QT · 已暂停")
+            applyDisplay(style: .paused, menuBarText: "-")
         } else if triggerConfig.enabled && !isRecognizing && latestRecord == nil {
-            applyDisplay(style: .idle, menuBarText: "QT · 就绪")
+            applyDisplay(style: .idle, menuBarText: "0")
         }
         persistConfig(showToast: false)
     }
@@ -321,7 +358,7 @@ final class AppState: ObservableObject {
         lastSourceApp = sourceLabel
         lastTriggerSummary = "\(modeLabel) (\(Self.timeFormatter.string(from: Date())))"
         lastCaptureSummary = sourceLabel
-        applyDisplay(style: .loading, menuBarText: "QT · 插件识别中…")
+        applyDisplay(style: .loading, menuBarText: "…")
     }
 
     func handleBridgeRecordSolved(record: QuestionRecord, modeLabel: String) {
@@ -339,7 +376,7 @@ final class AppState: ObservableObject {
     func handleBridgeError(message: String) {
         isRecognizing = false
         lastErrorMessage = message
-        applyDisplay(style: .error("!"), menuBarText: "QT · 插件识别失败")
+        applyDisplay(style: .error("!"), menuBarText: "!")
         refreshBridgeStatus()
     }
 
@@ -479,23 +516,98 @@ final class AppState: ObservableObject {
         }
     }
 
-    func applyDisplay(style: DockBadgeStyle, menuBarText: String) {
-        DockIconRenderer.render(style)
-        currentMenuBarText = menuBarText
+    func toggleMenuBarDisplayMode() {
+        menuBarDisplayMode = (menuBarDisplayMode == .gesture) ? .numeric : .gesture
+    }
+
+    func applyDisplay(style: MenuBarBadgeStyle, menuBarText: String) {
+        stopSpinnerAnimation()
+        let trimmed = menuBarText.trimmingCharacters(in: .whitespacesAndNewlines)
+        lastDisplayedStyle = style
+        lastDisplayedText = trimmed
+        currentMenuBarText = trimmed
+
+        guard let button = statusItem?.button else { return }
+
         switch style {
         case .idle:
-            currentDockLabel = "Q"
-        case .loading:
-            currentDockLabel = "…"
-        case let .answer(label, _):
-            currentDockLabel = label
-        case let .error(label):
-            currentDockLabel = label
-        }
+            if menuBarDisplayMode == .gesture {
+                button.title = ""
+                button.imagePosition = .imageOnly
+                button.image = MenuBarIconRenderer.handGestureImage(forDigits: [0])
+            } else {
+                button.image = nil
+                button.imagePosition = .noImage
+                button.title = trimmed.isEmpty ? "0" : trimmed
+            }
+            button.toolTip = "QuestionTools · 连点监听中（点击打开管理菜单）"
 
-        if let button = statusItem?.button {
-            button.title = menuBarText
+        case .paused:
+            button.image = nil
+            button.imagePosition = .noImage
+            button.title = trimmed.isEmpty ? "-" : trimmed
+            button.toolTip = "QuestionTools · 已暂停连点监听（点击恢复或管理）"
+
+        case .loading:
+            button.title = ""
+            button.imagePosition = .imageOnly
+            spinnerStep = 0
+            button.image = MenuBarIconRenderer.spinnerFrame(at: 0)
+            button.toolTip = "QuestionTools · 正在识别题目…"
+            startSpinnerAnimation()
+
+        case let .answer(label, isShortAnswer):
+            let displayCode = trimmed.isEmpty ? label : trimmed
+            if !isShortAnswer,
+               menuBarDisplayMode == .gesture,
+               let digits = Self.parseGestureDigits(displayCode)
+            {
+                button.title = ""
+                button.imagePosition = .imageOnly
+                button.image = MenuBarIconRenderer.handGestureImage(forDigits: digits)
+            } else {
+                button.image = nil
+                button.imagePosition = .noImage
+                button.title = displayCode.isEmpty ? "0" : displayCode
+            }
+            button.toolTip = "QuestionTools · \(latestRecord?.menuBarLabel ?? displayCode)（点击查看完整解析）"
+
+        case .error:
+            button.image = nil
+            button.imagePosition = .noImage
+            button.title = trimmed.isEmpty ? "!" : trimmed
+            button.toolTip = "QuestionTools · \(lastErrorMessage ?? trimmed)"
         }
+    }
+
+    private static func parseGestureDigits(_ text: String) -> [Int]? {
+        guard !text.isEmpty else { return nil }
+        var digits: [Int] = []
+        for ch in text {
+            guard let n = ch.wholeNumberValue, (1...5).contains(n) else {
+                return nil
+            }
+            digits.append(n)
+        }
+        return digits.isEmpty ? nil : digits
+    }
+
+    private func startSpinnerAnimation() {
+        stopSpinnerAnimation()
+        let timer = Timer(timeInterval: 0.07, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, let button = self.statusItem?.button else { return }
+                self.spinnerStep = (self.spinnerStep + 1) % MenuBarIconRenderer.spinnerFrameCount
+                button.image = MenuBarIconRenderer.spinnerFrame(at: self.spinnerStep)
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        spinnerTimer = timer
+    }
+
+    private func stopSpinnerAnimation() {
+        spinnerTimer?.invalidate()
+        spinnerTimer = nil
     }
 
     private func applyBridgeStatus(_ status: BridgeStatus) {
@@ -524,9 +636,22 @@ final class AppState: ObservableObject {
 
     private func applyRecordDisplay(_ record: QuestionRecord) {
         let isShort = record.questionType == .shortAnswer
+        let kind: MenuBarAnswerFormatter.Kind
+        switch record.questionType {
+        case .singleChoice: kind = .singleChoice
+        case .multipleChoice: kind = .multipleChoice
+        case .trueFalse: kind = .trueFalse
+        case .shortAnswer: kind = .shortAnswer
+        case .unknown: kind = .unknown
+        }
+        let compactLabel = MenuBarAnswerFormatter.formatStealthLabel(
+            kind: kind,
+            dockLabel: record.dockLabel,
+            menuBarLabel: record.menuBarLabel
+        )
         applyDisplay(
-            style: .answer(record.dockLabel, isShortAnswer: isShort),
-            menuBarText: record.menuBarLabel
+            style: .answer(compactLabel, isShortAnswer: isShort),
+            menuBarText: compactLabel
         )
     }
 
@@ -603,7 +728,7 @@ final class AppState: ObservableObject {
         lastTriggerSummary = "\(triggerLabel) (\(Self.timeFormatter.string(from: Date())))"
         lastSourceApp = triggerContext?.frontmostAppName
         engine?.notifySolvingStarted(mode: "macos_sync")
-        applyDisplay(style: .loading, menuBarText: "QT · 识别中…")
+        applyDisplay(style: .loading, menuBarText: "…")
 
         do {
             let frame = try await captureService.capture(
@@ -621,7 +746,7 @@ final class AppState: ObservableObject {
                 let msg = "当前画面未识别出有效文字，请确认窗口内容清晰或重新框选区域。"
                 lastErrorMessage = msg
                 engine?.notifySolvingError(message: msg)
-                applyDisplay(style: .error("空"), menuBarText: "QT · 未识出文字")
+                applyDisplay(style: .error("?"), menuBarText: "?")
                 return
             }
 
@@ -635,7 +760,7 @@ final class AppState: ObservableObject {
             isRecognizing = false
             lastErrorMessage = error.localizedDescription
             engine?.notifySolvingError(message: error.localizedDescription)
-            applyDisplay(style: .error("!"), menuBarText: "QT · 截屏失败")
+            applyDisplay(style: .error("!"), menuBarText: "!")
         }
     }
 
@@ -646,7 +771,7 @@ final class AppState: ObservableObject {
     ) async {
         guard let engine else {
             lastErrorMessage = "Rust 核心引擎不可用"
-            applyDisplay(style: .error("!"), menuBarText: "QT · 核心异常")
+            applyDisplay(style: .error("!"), menuBarText: "!")
             return
         }
 
@@ -655,14 +780,14 @@ final class AppState: ObservableObject {
             let msg = "OCR 已完成，但尚未填写 AI API Key。请前往「配置与权限」填写 DeepSeek/OpenAI Key。"
             lastErrorMessage = msg
             engine.notifySolvingError(message: msg)
-            applyDisplay(style: .error("KEY"), menuBarText: "QT · 请配 API Key")
+            applyDisplay(style: .error("!"), menuBarText: "!")
             return
         }
 
         isRecognizing = true
         lastErrorMessage = nil
         engine.notifySolvingStarted(mode: "macos_sync")
-        applyDisplay(style: .loading, menuBarText: "QT · AI 解析中…")
+        applyDisplay(style: .loading, menuBarText: "…")
 
         let request = SolveQuestionRequest(
             rawOcrText: ocrText,
@@ -685,7 +810,7 @@ final class AppState: ObservableObject {
             isRecognizing = false
             lastErrorMessage = error.localizedDescription
             engine.notifySolvingError(message: error.localizedDescription)
-            applyDisplay(style: .error("!"), menuBarText: "QT · AI 失败")
+            applyDisplay(style: .error("!"), menuBarText: "!")
         }
     }
 

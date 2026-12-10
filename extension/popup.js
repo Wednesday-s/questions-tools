@@ -63,7 +63,7 @@ function renderOutcome(outcome) {
     outcome.mode === "dom"
       ? "Chrome DOM 直取"
       : `Chrome 截图回退 OCR${outcome.ocrCharCount ? ` (${outcome.ocrCharCount}字)` : ""}`;
-  modeTag.textContent = `${modeLabel}${record.from_cache ? " · 命中缓存" : ""} · 已同步至 Dock`;
+  modeTag.textContent = `${modeLabel}${record.from_cache ? " · 命中缓存" : ""} · 已同步至菜单栏`;
   explanationPreview.textContent = record.explanation || "";
 }
 
@@ -130,7 +130,7 @@ function triggerManualSolve(forceOcr) {
     solveAutoBtn.disabled = false;
     solveOcrBtn.disabled = false;
     if (outcome && outcome.ok) {
-      setFeedback("识别完成，已静默同步到 macOS Dock 与菜单栏！", "ok");
+      setFeedback("识别完成，已静默同步到顶部菜单栏与网页右键菜单！", "ok");
       renderOutcome(outcome);
     } else {
       setFeedback((outcome && outcome.error) || "识别失败", "err");
