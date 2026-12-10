@@ -3,19 +3,149 @@ import Combine
 import Foundation
 import QuestionToolsCore
 import QuestionToolsKit
+import SwiftUI
+
+extension NSColor {
+    static func fromHex(_ hex: String, fallback: NSColor = NSColor(calibratedRed: 0.16, green: 0.80, blue: 0.42, alpha: 1.0)) -> NSColor {
+        var cleaned = hex.trimmingCharacters(in: .whitespacesAndNewlines)
+        if cleaned.hasPrefix("#") {
+            cleaned.removeFirst()
+        }
+        guard cleaned.count == 6, let rgb = UInt64(cleaned, radix: 16) else {
+            return fallback
+        }
+        let r = CGFloat((rgb >> 16) & 0xFF) / 255.0
+        let g = CGFloat((rgb >> 8) & 0xFF) / 255.0
+        let b = CGFloat(rgb & 0xFF) / 255.0
+        return NSColor(srgbRed: r, green: g, blue: b, alpha: 1.0)
+    }
+
+    func toHexString() -> String {
+        let rgb = usingColorSpace(.sRGB) ?? self
+        let r = Int(round(max(0, min(1, rgb.redComponent)) * 255.0))
+        let g = Int(round(max(0, min(1, rgb.greenComponent)) * 255.0))
+        let b = Int(round(max(0, min(1, rgb.blueComponent)) * 255.0))
+        return String(format: "#%02X%02X%02X", r, g, b)
+    }
+}
+
+struct HighlightColorPreset: Identifiable, Equatable {
+    let name: String
+    let hex: String
+
+    var id: String { hex }
+    var nsColor: NSColor { NSColor.fromHex(hex) }
+    var swiftUIColor: Color { Color(nsColor: nsColor) }
+
+    static let all: [HighlightColorPreset] = [
+        HighlightColorPreset(name: "翠绿", hex: "#29CC6B"),
+        HighlightColorPreset(name: "冰蓝", hex: "#38BDF8"),
+        HighlightColorPreset(name: "灵动紫", hex: "#A855F7"),
+        HighlightColorPreset(name: "琥珀橙", hex: "#F59E0B"),
+        HighlightColorPreset(name: "玫红", hex: "#F43F5E"),
+        HighlightColorPreset(name: "极简白", hex: "#F8FAFC")
+    ]
+}
 
 enum AppTab: String, CaseIterable, Identifiable {
     case history = "解析与历史"
-    case settings = "配置与权限"
+    case aiModels = "AI 模型"
+    case chromeBridge = "Chrome 插件"
+    case triggerAndDisplay = "触发与展示"
+    case permissions = "系统权限"
 
     var id: String { rawValue }
 
     var systemImage: String {
         switch self {
         case .history: return "books.vertical"
-        case .settings: return "slider.horizontal.3"
+        case .aiModels: return "cpu"
+        case .chromeBridge: return "puzzlepiece.extension"
+        case .triggerAndDisplay: return "slider.horizontal.3"
+        case .permissions: return "checkmark.shield"
         }
     }
+}
+
+struct EditableAiModelProfile: Identifiable, Equatable {
+    var id: String
+    var name: String
+    var enabled: Bool
+    var baseUrl: String
+    var model: String
+    var systemPrompt: String
+    var timeoutSecs: UInt32
+    var temperature: Float
+    var apiKey: String
+
+    init(profile: AiModelProfile, apiKey: String = "") {
+        self.id = profile.id
+        self.name = profile.name
+        self.enabled = profile.enabled
+        self.baseUrl = profile.baseUrl
+        self.model = profile.model
+        self.systemPrompt = profile.systemPrompt
+        self.timeoutSecs = profile.timeoutSecs
+        self.temperature = profile.temperature
+        self.apiKey = apiKey
+    }
+
+    init(
+        id: String = UUID().uuidString.lowercased(),
+        name: String,
+        enabled: Bool = true,
+        baseUrl: String,
+        model: String,
+        systemPrompt: String = "",
+        timeoutSecs: UInt32 = 30,
+        temperature: Float = 0.1,
+        apiKey: String = ""
+    ) {
+        self.id = id
+        self.name = name
+        self.enabled = enabled
+        self.baseUrl = baseUrl
+        self.model = model
+        self.systemPrompt = systemPrompt
+        self.timeoutSecs = timeoutSecs
+        self.temperature = temperature
+        self.apiKey = apiKey
+    }
+
+    func toCoreProfile() -> AiModelProfile {
+        AiModelProfile(
+            id: id,
+            name: name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "未命名模型" : name,
+            enabled: enabled,
+            baseUrl: baseUrl,
+            model: model,
+            systemPrompt: systemPrompt,
+            timeoutSecs: timeoutSecs,
+            temperature: temperature
+        )
+    }
+
+    func toAiModelConfig() -> AiModelConfig {
+        AiModelConfig(
+            baseUrl: baseUrl,
+            model: model,
+            systemPrompt: systemPrompt,
+            timeoutSecs: timeoutSecs,
+            temperature: temperature
+        )
+    }
+
+    var isLocalEndpoint: Bool {
+        let lower = baseUrl.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return lower.hasPrefix("http://127.0.0.1")
+            || lower.hasPrefix("http://localhost")
+            || lower.hasPrefix("http://[::1]")
+    }
+}
+
+struct ModelConnectionFeedback: Equatable {
+    let ok: Bool
+    let message: String
 }
 
 extension QuestionType {
@@ -28,12 +158,26 @@ extension QuestionType {
         case .unknown: return "未识别题型"
         }
     }
+
+    var formatterKind: MenuBarAnswerFormatter.Kind {
+        switch self {
+        case .singleChoice: return .singleChoice
+        case .multipleChoice: return .multipleChoice
+        case .trueFalse: return .trueFalse
+        case .shortAnswer: return .shortAnswer
+        case .unknown: return .unknown
+        }
+    }
 }
 
 @MainActor
 final class AppState: ObservableObject {
     static let shared = AppState()
 
+    private static let displayModeDefaultsKey = "qt.menuBarDisplayMode"
+    private static let notchEnabledDefaultsKey = "qt.notchEffectEnabled"
+    private static let notchAutoFadeDefaultsKey = "qt.notchAutoFadeSeconds"
+    private static let highlightAccentHexDefaultsKey = "qt.highlightAccentHex"
     private static let chromiumBundleIDs: Set<String> = [
         "com.google.Chrome",
         "com.google.Chrome.beta",
@@ -44,8 +188,6 @@ final class AppState: ObservableObject {
         "com.microsoft.edgemac",
         "company.thebrowser.Browser"
     ]
-
-    private static let displayModeDefaultsKey = "qt.menuBarDisplayMode"
 
     @Published var selectedTab: AppTab = .history
     @Published private(set) var health: CoreHealth
@@ -67,9 +209,70 @@ final class AppState: ObservableObject {
         }
     }
 
-    // 持久化配置（由 Rust ConfigStore 读写）
-    @Published var aiConfig: AiModelConfig = defaultAppConfig().ai
-    @Published var apiKey: String = ""
+    @Published var notchEffectEnabled: Bool = {
+        if UserDefaults.standard.object(forKey: "qt.notchEffectEnabled") == nil {
+            return true
+        }
+        return UserDefaults.standard.bool(forKey: "qt.notchEffectEnabled")
+    }() {
+        didSet {
+            UserDefaults.standard.set(notchEffectEnabled, forKey: Self.notchEnabledDefaultsKey)
+            notchOverlay.isEnabled = notchEffectEnabled
+            if !isBootstrapping {
+                syncNotchOverlay(for: lastDisplayedStyle, text: lastDisplayedText)
+            }
+        }
+    }
+
+    /// 刘海微光自动淡出时长（秒）；0 表示常驻直到下次触发或手动恢复待机
+    @Published var notchAutoFadeSeconds: Double = {
+        if UserDefaults.standard.object(forKey: "qt.notchAutoFadeSeconds") == nil {
+            return 8.0
+        }
+        return UserDefaults.standard.double(forKey: "qt.notchAutoFadeSeconds")
+    }() {
+        didSet {
+            UserDefaults.standard.set(notchAutoFadeSeconds, forKey: Self.notchAutoFadeDefaultsKey)
+            notchOverlay.autoFadeSeconds = notchAutoFadeSeconds
+            if !isBootstrapping && notchEffectEnabled {
+                syncNotchOverlay(for: lastDisplayedStyle, text: lastDisplayedText)
+            }
+        }
+    }
+
+    @Published private(set) var notchStatusSummary: String = ""
+
+    /// 用户自定义高亮色（HEX），同时作用于顶部菜单栏圆形扇区与 MacBook 刘海屏微光动效
+    @Published var highlightAccentHex: String = {
+        let saved = UserDefaults.standard.string(forKey: "qt.highlightAccentHex") ?? ""
+        return saved.isEmpty ? "#29CC6B" : saved
+    }() {
+        didSet {
+            UserDefaults.standard.set(highlightAccentHex, forKey: Self.highlightAccentHexDefaultsKey)
+            let color = highlightAccentNSColor
+            notchOverlay.accentColor = color
+            if !isBootstrapping {
+                applyDisplay(style: lastDisplayedStyle, menuBarText: lastDisplayedText)
+            }
+        }
+    }
+
+    var highlightAccentNSColor: NSColor {
+        NSColor.fromHex(highlightAccentHex)
+    }
+
+    var highlightAccentColor: Color {
+        get { Color(nsColor: highlightAccentNSColor) }
+        set {
+            let hex = NSColor(newValue).toHexString()
+            if hex != highlightAccentHex {
+                highlightAccentHex = hex
+            }
+        }
+    }
+
+    // 多 AI 模型持久化配置（按顺序执行，前一个失败时自动降级到下一个已启用模型）
+    @Published var aiProfiles: [EditableAiModelProfile] = []
     @Published var triggerConfig: TriggerConfig = TriggerConfig()
     @Published var captureMode: CaptureMode = .activeWindow
     @Published var enableCache: Bool = true
@@ -101,10 +304,9 @@ final class AppState: ObservableObject {
     @Published private(set) var lastSourceApp: String?
     @Published private(set) var lastErrorMessage: String?
 
-    // 连通性测试反馈
-    @Published private(set) var isTestingConnection: Bool = false
-    @Published private(set) var connectionTestFeedback: String?
-    @Published private(set) var connectionTestSucceeded: Bool?
+    // 多模型连通性测试与保存反馈
+    @Published private(set) var testingProfileIds: Set<String> = []
+    @Published private(set) var profileTestFeedback: [String: ModelConnectionFeedback] = [:]
     @Published private(set) var configSavedToast: String?
 
     let permissions = PermissionsManager()
@@ -114,6 +316,7 @@ final class AppState: ObservableObject {
     private let captureService = ScreenCaptureService()
     private let ocrService = VisionOCRService()
     private let regionSelector = RegionSelectorController()
+    private let notchOverlay = NotchOverlayController()
 
     private var statusItem: NSStatusItem?
     private var bridgeStatusTimer: Timer?
@@ -123,7 +326,7 @@ final class AppState: ObservableObject {
     private var lastDisplayedText: String = "0"
     private var isBootstrapping: Bool = true
     private var hasStartedServices: Bool = false
-    private var lastSavedApiKey: String = ""
+    private var lastSavedApiKeys: [String: String] = [:]
 
     private init() {
         self.health = coreHealthCheck()
@@ -136,12 +339,14 @@ final class AppState: ObservableObject {
         }
 
         loadPersistedConfigOnly()
+        notchOverlay.isEnabled = notchEffectEnabled
+        notchOverlay.autoFadeSeconds = notchAutoFadeSeconds
+        notchOverlay.accentColor = highlightAccentNSColor
+        notchStatusSummary = notchOverlay.refreshGeometryOnly().statusSummary
         isBootstrapping = false
         reloadHistory()
     }
 
-    /// 延后到 `applicationDidFinishLaunching` 之后启动事件监听、本地桥接与异步 Keychain 读取，
-    /// 避免启动阶段阻塞主线程或弹出 Keychain 授权框导致界面看似卡死。
     func startServicesIfNeeded() {
         guard !hasStartedServices else { return }
         hasStartedServices = true
@@ -149,19 +354,31 @@ final class AppState: ObservableObject {
         startTriggerMonitoring()
         syncBridgeLifecycle()
         startBridgeStatusRefreshTimer()
-        loadApiKeyAsync()
+        loadApiKeysAsync()
     }
 
-    private func loadApiKeyAsync() {
+    private func loadApiKeysAsync() {
+        let profileIds = aiProfiles.map(\.id)
         Task {
-            let loadedKey = await Task.detached(priority: .userInitiated) {
-                KeychainStore.loadApiKey()
+            let loadedMap: [String: String] = await Task.detached(priority: .userInitiated) {
+                var result: [String: String] = [:]
+                for id in profileIds {
+                    let val = KeychainStore.loadApiKey(forProfileId: id)
+                    if !val.isEmpty {
+                        result[id] = val
+                    }
+                }
+                return result
             }.value
-            if !loadedKey.isEmpty && self.apiKey.isEmpty {
-                self.lastSavedApiKey = loadedKey
-                self.apiKey = loadedKey
-                self.engine?.setRuntimeApiKey(apiKey: loadedKey)
+
+            for idx in self.aiProfiles.indices {
+                let id = self.aiProfiles[idx].id
+                if let key = loadedMap[id], !key.isEmpty, self.aiProfiles[idx].apiKey.isEmpty {
+                    self.aiProfiles[idx].apiKey = key
+                    self.lastSavedApiKeys[id] = key
+                }
             }
+            self.syncRuntimeApiKeysToEngine()
         }
     }
 
@@ -192,6 +409,7 @@ final class AppState: ObservableObject {
 
     func shutdown() {
         stopSpinnerAnimation()
+        notchOverlay.hide(animated: false)
         bridgeStatusTimer?.invalidate()
         bridgeStatusTimer = nil
         engine?.stopLocalBridge()
@@ -214,23 +432,133 @@ final class AppState: ObservableObject {
         persistConfig(showToast: false)
     }
 
+    // MARK: - 多 AI 模型管理
+
+    func addAiProfilePreset(name: String, baseUrl: String, model: String) {
+        let indexLabel = aiProfiles.count + 1
+        let finalName = name.isEmpty ? "备选模型 \(indexLabel)" : name
+        let profile = EditableAiModelProfile(
+            name: finalName,
+            enabled: true,
+            baseUrl: baseUrl,
+            model: model,
+            systemPrompt: "",
+            timeoutSecs: 30,
+            temperature: 0.1,
+            apiKey: ""
+        )
+        aiProfiles.append(profile)
+        persistConfig(showToast: false)
+    }
+
+    func moveAiProfile(id: String, offset: Int) {
+        guard let idx = aiProfiles.firstIndex(where: { $0.id == id }) else { return }
+        let target = idx + offset
+        guard target >= 0 && target < aiProfiles.count else { return }
+        aiProfiles.swapAt(idx, target)
+        persistConfig(showToast: false)
+    }
+
+    func deleteAiProfile(id: String) {
+        guard aiProfiles.count > 1 else { return }
+        aiProfiles.removeAll { $0.id == id }
+        profileTestFeedback.removeValue(forKey: id)
+        lastSavedApiKeys.removeValue(forKey: id)
+        Task.detached(priority: .utility) {
+            _ = KeychainStore.deleteApiKey(forProfileId: id)
+        }
+        persistConfig(showToast: false)
+    }
+
+    func testAiProfileConnection(id: String) {
+        guard let engine,
+              let profile = aiProfiles.first(where: { $0.id == id }),
+              !testingProfileIds.contains(id)
+        else { return }
+
+        persistConfig(showToast: false)
+        testingProfileIds.insert(id)
+        profileTestFeedback[id] = ModelConnectionFeedback(ok: true, message: "正在测试连接…")
+
+        let cfgSnapshot = profile.toAiModelConfig()
+        let keySnapshot = profile.apiKey
+
+        Task {
+            do {
+                let result = try await Task.detached(priority: .userInitiated) {
+                    try engine.testAiConnection(aiConfig: cfgSnapshot, apiKey: keySnapshot)
+                }.value
+                self.profileTestFeedback[id] = ModelConnectionFeedback(
+                    ok: result.ok,
+                    message: "\(result.message) · 回复：\(result.modelReply)"
+                )
+            } catch {
+                self.profileTestFeedback[id] = ModelConnectionFeedback(
+                    ok: false,
+                    message: error.localizedDescription
+                )
+            }
+            self.testingProfileIds.remove(id)
+        }
+    }
+
+    private func syncRuntimeApiKeysToEngine() {
+        guard let engine else { return }
+        var map: [String: String] = [:]
+        for profile in aiProfiles {
+            map[profile.id] = profile.apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        engine.setRuntimeApiKeys(apiKeys: map)
+        if let primary = aiProfiles.first(where: { $0.enabled }) ?? aiProfiles.first {
+            engine.setRuntimeApiKey(apiKey: primary.apiKey.trimmingCharacters(in: .whitespacesAndNewlines))
+        }
+    }
+
     func persistConfig(showToast: Bool = true, restartBridge: Bool = false) {
         guard !isBootstrapping else { return }
-        let trimmedKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
-        engine?.setRuntimeApiKey(apiKey: trimmedKey)
-        if trimmedKey != lastSavedApiKey {
-            lastSavedApiKey = trimmedKey
-            let keyToSave = trimmedKey
-            Task.detached(priority: .utility) {
-                _ = KeychainStore.saveApiKey(keyToSave)
+
+        if aiProfiles.isEmpty {
+            aiProfiles = [
+                EditableAiModelProfile(
+                    id: "default",
+                    name: "主力模型（DeepSeek）",
+                    enabled: true,
+                    baseUrl: "https://api.deepseek.com",
+                    model: "deepseek-chat"
+                )
+            ]
+        }
+
+        syncRuntimeApiKeysToEngine()
+
+        // 仅将有变更的 API Key 异步写入各自独立的 macOS Keychain 条目
+        var keysToSave: [(id: String, key: String)] = []
+        for profile in aiProfiles {
+            let trimmed = profile.apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+            if lastSavedApiKeys[profile.id] != trimmed {
+                lastSavedApiKeys[profile.id] = trimmed
+                keysToSave.append((profile.id, trimmed))
             }
         }
+        if !keysToSave.isEmpty {
+            Task.detached(priority: .utility) {
+                for entry in keysToSave {
+                    _ = KeychainStore.saveApiKey(entry.key, forProfileId: entry.id)
+                }
+            }
+        }
+
         triggerMonitor.config = triggerConfig
 
         guard let engine else { return }
         let safePort = localBridgePort >= 1024 ? localBridgePort : 17653
+        let coreProfiles = aiProfiles.map { $0.toCoreProfile() }
+        let primaryAi = (aiProfiles.first(where: { $0.enabled }) ?? aiProfiles.first)?.toAiModelConfig()
+            ?? defaultAppConfig().ai
+
         let appConfig = AppConfig(
-            ai: aiConfig,
+            ai: primaryAi,
+            aiProfiles: coreProfiles,
             triggerEnabled: triggerConfig.enabled,
             triggerButton: triggerConfig.button.rawValue,
             triggerClicks: UInt32(triggerConfig.requiredClicks),
@@ -254,7 +582,7 @@ final class AppState: ObservableObject {
                 syncBridgeLifecycle()
             }
             if showToast {
-                configSavedToast = "配置已保存（API Key 已存入系统 Keychain）"
+                configSavedToast = "配置已保存（各模型 API Key 已加密存入 macOS Keychain）"
                 Task { @MainActor in
                     try? await Task.sleep(nanoseconds: 2_500_000_000)
                     if self.configSavedToast?.hasPrefix("配置已保存") == true {
@@ -269,7 +597,7 @@ final class AppState: ObservableObject {
 
     func syncBridgeLifecycle() {
         guard let engine else { return }
-        engine.setRuntimeApiKey(apiKey: apiKey)
+        syncRuntimeApiKeysToEngine()
 
         if localBridgeEnabled {
             let adapter = LocalBridgeAdapter(appState: self, ocrService: ocrService)
@@ -306,8 +634,6 @@ final class AppState: ObservableObject {
         bridgeStatusMessage = "已复制本地 Token，可直接粘贴到 Chrome 插件"
     }
 
-    /// 将内置在 `.app/Contents/Resources/chrome-extension` 中的 Chrome 扩展导出到普通可访问目录并在 Finder 打开，
-    /// 便于用户在 Chrome 的「加载已解压的扩展程序」文件选择器中直接选中（macOS 文件选择器默认无法浏览 .app 内部）。
     func exportAndRevealChromeExtension() {
         let fm = FileManager.default
         let bundledDir = Bundle.main.resourceURL?.appendingPathComponent("chrome-extension", isDirectory: true)
@@ -387,37 +713,6 @@ final class AppState: ObservableObject {
             lastChromePageTitle = pageUrl
         }
         refreshBridgeStatus()
-    }
-
-    func applyPreset(baseUrl: String, model: String) {
-        aiConfig.baseUrl = baseUrl
-        aiConfig.model = model
-        persistConfig(showToast: false)
-    }
-
-    func testAiConnection() {
-        guard let engine, !isTestingConnection else { return }
-        persistConfig(showToast: false)
-        isTestingConnection = true
-        connectionTestFeedback = "正在测试连接…"
-        connectionTestSucceeded = nil
-
-        let cfgSnapshot = aiConfig
-        let keySnapshot = apiKey
-
-        Task {
-            do {
-                let result = try await Task.detached(priority: .userInitiated) {
-                    try engine.testAiConnection(aiConfig: cfgSnapshot, apiKey: keySnapshot)
-                }.value
-                self.connectionTestSucceeded = result.ok
-                self.connectionTestFeedback = "\(result.message) · 模型回复：\(result.modelReply)"
-            } catch {
-                self.connectionTestSucceeded = false
-                self.connectionTestFeedback = error.localizedDescription
-            }
-            self.isTestingConnection = false
-        }
     }
 
     func startRegionSelection() {
@@ -516,8 +811,18 @@ final class AppState: ObservableObject {
         }
     }
 
-    func toggleMenuBarDisplayMode() {
-        menuBarDisplayMode = (menuBarDisplayMode == .gesture) ? .numeric : .gesture
+    // MARK: - 顶部菜单栏显示渲染
+
+    func setMenuBarDisplayMode(_ mode: MenuBarDisplayMode) {
+        menuBarDisplayMode = mode
+    }
+
+    func toggleNotchEffectEnabled() {
+        notchEffectEnabled.toggle()
+    }
+
+    func refreshNotchGeometryStatus() {
+        notchStatusSummary = notchOverlay.refreshGeometryOnly().statusSummary
     }
 
     func applyDisplay(style: MenuBarBadgeStyle, menuBarText: String) {
@@ -526,16 +831,22 @@ final class AppState: ObservableObject {
         lastDisplayedStyle = style
         lastDisplayedText = trimmed
         currentMenuBarText = trimmed
+        syncNotchOverlay(for: style, text: trimmed)
 
         guard let button = statusItem?.button else { return }
 
         switch style {
         case .idle:
-            if menuBarDisplayMode == .gesture {
+            switch menuBarDisplayMode {
+            case .gesture:
                 button.title = ""
                 button.imagePosition = .imageOnly
                 button.image = MenuBarIconRenderer.handGestureImage(forDigits: [0])
-            } else {
+            case .circle:
+                button.title = ""
+                button.imagePosition = .imageOnly
+                button.image = MenuBarIconRenderer.circleSectorImage(litSectors: [], totalSectors: 4)
+            case .numeric:
                 button.image = nil
                 button.imagePosition = .noImage
                 button.title = trimmed.isEmpty ? "0" : trimmed
@@ -556,16 +867,65 @@ final class AppState: ObservableObject {
             button.toolTip = "QuestionTools · 正在识别题目…"
             startSpinnerAnimation()
 
-        case let .answer(label, isShortAnswer):
+        case let .answer(label, kind):
             let displayCode = trimmed.isEmpty ? label : trimmed
-            if !isShortAnswer,
-               menuBarDisplayMode == .gesture,
-               let digits = Self.parseGestureDigits(displayCode)
-            {
-                button.title = ""
-                button.imagePosition = .imageOnly
-                button.image = MenuBarIconRenderer.handGestureImage(forDigits: digits)
-            } else {
+            switch menuBarDisplayMode {
+            case .gesture:
+                if kind != .shortAnswer, let digits = Self.parseDigits(displayCode, maxDigit: 5) {
+                    button.title = ""
+                    button.imagePosition = .imageOnly
+                    button.image = MenuBarIconRenderer.handGestureImage(forDigits: digits)
+                } else {
+                    button.image = nil
+                    button.imagePosition = .noImage
+                    button.title = displayCode.isEmpty ? "0" : displayCode
+                }
+
+            case .circle:
+                let accent = highlightAccentNSColor
+                if kind == .trueFalse {
+                    // 判断题：正确 = 高亮满圆，错误 = 高亮半圆（2 等分亮半圆）
+                    if displayCode == "1" {
+                        button.title = ""
+                        button.imagePosition = .imageOnly
+                        button.image = MenuBarIconRenderer.circleSectorImage(
+                            litSectors: [1, 2],
+                            totalSectors: 2,
+                            isSolidFull: true,
+                            accentColor: accent
+                        )
+                    } else if displayCode == "2" {
+                        button.title = ""
+                        button.imagePosition = .imageOnly
+                        button.image = MenuBarIconRenderer.circleSectorImage(
+                            litSectors: [1],
+                            totalSectors: 2,
+                            isSolidFull: false,
+                            accentColor: accent
+                        )
+                    } else {
+                        button.image = nil
+                        button.imagePosition = .noImage
+                        button.title = displayCode
+                    }
+                } else if kind != .shortAnswer, let digits = Self.parseDigits(displayCode, maxDigit: 6) {
+                    // 单选 / 多选：一个圆按选项均分（常规 4 等分，含 E/F 时自动 5/6 等分），选哪个区域就高亮哪个
+                    let totalSectors = max(4, digits.max() ?? 4)
+                    button.title = ""
+                    button.imagePosition = .imageOnly
+                    button.image = MenuBarIconRenderer.circleSectorImage(
+                        litSectors: digits,
+                        totalSectors: totalSectors,
+                        isSolidFull: false,
+                        accentColor: accent
+                    )
+                } else {
+                    button.image = nil
+                    button.imagePosition = .noImage
+                    button.title = displayCode.isEmpty ? "0" : displayCode
+                }
+
+            case .numeric:
                 button.image = nil
                 button.imagePosition = .noImage
                 button.title = displayCode.isEmpty ? "0" : displayCode
@@ -580,11 +940,47 @@ final class AppState: ObservableObject {
         }
     }
 
-    private static func parseGestureDigits(_ text: String) -> [Int]? {
+    private func syncNotchOverlay(for style: MenuBarBadgeStyle, text: String) {
+        guard notchEffectEnabled else {
+            notchOverlay.hide(animated: false)
+            return
+        }
+        switch style {
+        case .idle, .paused:
+            notchOverlay.hide(animated: true)
+
+        case .loading:
+            notchOverlay.show(.loading)
+
+        case let .answer(label, kind):
+            let code = text.isEmpty ? label : text
+            if kind == .shortAnswer {
+                notchOverlay.show(.shortAnswer(text: code.isEmpty ? "简" : code))
+            } else if kind == .trueFalse {
+                if code == "1" {
+                    notchOverlay.show(.segments(litSectors: [1, 2], totalSectors: 2, isSolidFull: true))
+                } else if code == "2" {
+                    notchOverlay.show(.segments(litSectors: [1], totalSectors: 2, isSolidFull: false))
+                } else {
+                    notchOverlay.hide(animated: true)
+                }
+            } else if let digits = Self.parseDigits(code, maxDigit: 6) {
+                let total = max(4, digits.max() ?? 4)
+                notchOverlay.show(.segments(litSectors: digits, totalSectors: total, isSolidFull: false))
+            } else {
+                notchOverlay.show(.shortAnswer(text: code))
+            }
+
+        case .error:
+            notchOverlay.show(.error)
+        }
+    }
+
+    private static func parseDigits(_ text: String, maxDigit: Int) -> [Int]? {
         guard !text.isEmpty else { return nil }
         var digits: [Int] = []
         for ch in text {
-            guard let n = ch.wholeNumberValue, (1...5).contains(n) else {
+            guard let n = ch.wholeNumberValue, (1...maxDigit).contains(n) else {
                 return nil
             }
             digits.append(n)
@@ -635,22 +1031,14 @@ final class AppState: ObservableObject {
     }
 
     private func applyRecordDisplay(_ record: QuestionRecord) {
-        let isShort = record.questionType == .shortAnswer
-        let kind: MenuBarAnswerFormatter.Kind
-        switch record.questionType {
-        case .singleChoice: kind = .singleChoice
-        case .multipleChoice: kind = .multipleChoice
-        case .trueFalse: kind = .trueFalse
-        case .shortAnswer: kind = .shortAnswer
-        case .unknown: kind = .unknown
-        }
+        let kind = record.questionType.formatterKind
         let compactLabel = MenuBarAnswerFormatter.formatStealthLabel(
             kind: kind,
             dockLabel: record.dockLabel,
             menuBarLabel: record.menuBarLabel
         )
         applyDisplay(
-            style: .answer(compactLabel, isShortAnswer: isShort),
+            style: .answer(label: compactLabel, kind: kind),
             menuBarText: compactLabel
         )
     }
@@ -658,7 +1046,23 @@ final class AppState: ObservableObject {
     private func loadPersistedConfigOnly() {
         guard let engine else { return }
         let cfg = engine.getConfig()
-        aiConfig = cfg.ai
+        if cfg.aiProfiles.isEmpty {
+            aiProfiles = [
+                EditableAiModelProfile(
+                    id: "default",
+                    name: "主力模型",
+                    enabled: true,
+                    baseUrl: cfg.ai.baseUrl,
+                    model: cfg.ai.model,
+                    systemPrompt: cfg.ai.systemPrompt,
+                    timeoutSecs: cfg.ai.timeoutSecs,
+                    temperature: cfg.ai.temperature
+                )
+            ]
+        } else {
+            aiProfiles = cfg.aiProfiles.map { EditableAiModelProfile(profile: $0) }
+        }
+
         triggerConfig = TriggerConfig(
             enabled: cfg.triggerEnabled,
             button: TriggerMouseButton(rawValue: cfg.triggerButton) ?? .left,
@@ -694,9 +1098,6 @@ final class AppState: ObservableObject {
         }
     }
 
-    /// T2.4 双端防冲突协同：
-    /// 若当前前台为 Chrome 且插件在线，给予 350ms 优先窗口让 Chrome 插件走「DOM 优先 + 截图回退」；
-    /// 若插件已接管则跳过系统截屏；若为插件无法注入的受限页（如 file:// PDF / chrome://），350ms 后由 macOS 自动兜底截屏 OCR。
     private func handleGlobalTriggerWithChromeCoordination(_ context: TriggerEventContext) async {
         if let bundleID = context.frontmostBundleID,
            Self.chromiumBundleIDs.contains(bundleID),
@@ -775,14 +1176,28 @@ final class AppState: ObservableObject {
             return
         }
 
-        let trimmedKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmedKey.isEmpty {
-            let msg = "OCR 已完成，但尚未填写 AI API Key。请前往「配置与权限」填写 DeepSeek/OpenAI Key。"
+        let enabledProfiles = aiProfiles.filter(\.enabled)
+        if enabledProfiles.isEmpty {
+            let msg = "当前没有已启用的 AI 模型。请前往「AI 模型」页面至少启用一个模型。"
             lastErrorMessage = msg
             engine.notifySolvingError(message: msg)
             applyDisplay(style: .error("!"), menuBarText: "!")
             return
         }
+
+        let hasAnyCallableModel = enabledProfiles.contains {
+            !$0.apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || $0.isLocalEndpoint
+        }
+        if !hasAnyCallableModel {
+            let msg = "OCR 已完成，但已启用的 AI 模型均未填写 API Key。请前往「AI 模型」页面填写 API Key。"
+            lastErrorMessage = msg
+            engine.notifySolvingError(message: msg)
+            applyDisplay(style: .error("!"), menuBarText: "!")
+            return
+        }
+
+        syncRuntimeApiKeysToEngine()
+        let primaryKey = enabledProfiles.first?.apiKey.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
 
         isRecognizing = true
         lastErrorMessage = nil
@@ -792,7 +1207,7 @@ final class AppState: ObservableObject {
         let request = SolveQuestionRequest(
             rawOcrText: ocrText,
             sourceApp: sourceApp,
-            apiKey: trimmedKey,
+            apiKey: primaryKey,
             forceRefresh: forceRefresh
         )
 

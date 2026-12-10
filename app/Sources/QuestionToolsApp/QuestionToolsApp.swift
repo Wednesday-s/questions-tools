@@ -24,27 +24,34 @@ struct MainWindowView: View {
             switch state.selectedTab {
             case .history:
                 HistoryReviewView(state: state)
-            case .settings:
-                SettingsView(state: state, permissions: permissions)
+            case .aiModels:
+                AiModelsTabView(state: state)
+            case .chromeBridge:
+                ChromeBridgeTabView(state: state)
+            case .triggerAndDisplay:
+                TriggerAndDisplayTabView(state: state)
+            case .permissions:
+                PermissionsTabView(permissions: permissions)
             }
         }
     }
 
     private var topToolbar: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: 10) {
             Picker("", selection: $state.selectedTab) {
                 ForEach(AppTab.allCases) { tab in
                     Label(tab.rawValue, systemImage: tab.systemImage).tag(tab)
                 }
             }
             .pickerStyle(.segmented)
-            .frame(width: 240)
+            .labelsHidden()
+            .frame(maxWidth: 520)
 
-            if !permissions.allPermissionsGranted {
+            if !permissions.allPermissionsGranted && state.selectedTab != .permissions {
                 Button {
-                    state.selectedTab = .settings
+                    state.selectedTab = .permissions
                 } label: {
-                    Label("待授系统权限", systemImage: "exclamationmark.triangle.fill")
+                    Label("待授权限", systemImage: "exclamationmark.triangle.fill")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.orange)
                 }
@@ -61,7 +68,7 @@ struct MainWindowView: View {
                     state.applyRuntimeTriggerConfigAndPersist()
                 }
             )) {
-                Text(state.triggerConfig.enabled ? "连点监听中" : "已暂停")
+                Text(state.triggerConfig.enabled ? "监听中" : "已暂停")
                     .font(.caption.weight(.medium))
             }
             .toggleStyle(.switch)
@@ -80,7 +87,7 @@ struct MainWindowView: View {
                 }
                 .controlSize(.small)
                 .disabled(state.isRecognizing)
-                .help("跳过缓存重新调用 AI 解析最近一次 OCR 题目")
+                .help("跳过缓存重新调用 AI 解析最近一次识别到的题目")
             }
         }
         .padding(.horizontal, 16)

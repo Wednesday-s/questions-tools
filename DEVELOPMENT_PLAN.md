@@ -8,11 +8,11 @@
 
 | 字段 | 当前值 |
 | :--- | :--- |
-| **当前阶段** | 全部开发与体验增强完成（含 Chrome 多题精准单题定位 + 纯菜单栏隐藏 Dock 模式 + Release `.dmg`） |
+| **当前阶段** | 全部开发与体验增强完成（含 MacBook 刘海屏 U 型流光 + 4 分段微光灯 + 简答微展、多 AI 自动降级、5 独立 Tab、三风格菜单栏） |
 | **进行中任务** | 无 |
-| **已完成进度** | 26 / 26 有效任务全部完成 |
+| **已完成进度** | 29 / 29 有效任务全部完成 |
 | **当前阻塞/待确认** | 无 |
-| **最后更新时间** | 2026-12-10 14:31 |
+| **最后更新时间** | 2026-12-10 15:37 |
 
 ---
 
@@ -102,11 +102,29 @@
 | **T2.7** | `[x]` | Full Stack | 修复 Chrome 插件右键菜单与图标角标非实时同步 Bug（Rust 增加单调版本号 `revision` + `GET /v1/events/wait` 长轮询推送；macOS 端触发/完成/异常实时广播；Chrome 插件统一 `applyRealtimeState` 同步刷新角标与右键菜单） | 无论在 Chrome 还是 macOS 端触发（含命中缓存与强制重算），插件图标角标与网页右键菜单在 50ms 内实时同步更新 | 2026-12-10 已修复并验证（Rust 7/7、Swift 9/9、Chrome 同步单测通过，已重打 Release `.dmg`） |
 | **T2.8** | `[x]` | Extension | 优化 Chrome 多题页面 DOM 精准提取（方案 1「点哪道解哪道」：防止向上爬到多题列表大容器、支持判断题/简答题/无字母选项、点空白处按坐标就近匹配、右键重算锁定右击题目、支持整题划选优先且不被三击误选劫持） | 一页多题场景下，点哪道题（含选择/判断/简答/题旁空白/右键重算）均精准只提取该道题 | 2026-12-10 已完成并通过 7 场景多题 DOM 自动化测试 |
 | **T2.9** | `[x]` | Swift / AppKit | 隐藏 macOS Dock 图标（`LSUIElement` + `.accessory`），升级顶部菜单栏专属状态图标与完整管理下拉菜单，主窗口独立托管（关闭隐藏至菜单栏、点击菜单栏随时唤起、支持标准 `⌘C/V/W/Q` 快捷键） | App 启动后不显示 Dock 图标，顶部菜单栏显示清晰图标与实时状态，可完整管理配置/历史/暂停/识别/退出 | 2026-12-10 已完成（`MenuBarIconRenderer.swift` + `AppDelegate.swift` + `LSUIElement`，已重打并校验 Release `.dmg`） |
+| **T2.10** | `[x]` | Rust + Swift | 支持配置多个 AI 模型与优先级降级回退（A 失败自动切换 B / C，独立 Keychain API Key、独立启用开关、排序与单模型连通性测试，兼容旧单模型配置无感迁移） | 主力模型报错/超时时自动降级调用下一个启用模型并记录实际命中的模型名称，Rust Mock HTTP 多模型降级单测通过 | 2026-12-10 已完成（`models.rs` + `engine.rs` + `KeychainStore.swift` + `AiModelsTabView`，Rust 8/8、Swift 10/10 全通） |
+| **T2.11** | `[x]` | Swift / SwiftUI | 拆分「配置与权限」为独立 Tab 页（解析与历史 / AI 模型 / Chrome 插件 / 触发与展示 / 系统权限），并在顶部菜单栏新增「圆形扇区」显示模式（单个圆按选项顺时针均分 4 区，选哪个区绿亮哪个区，如 `AD` 亮 1/4 区；判断正确=全绿满圆、错误=绿半圆；待机空心圆环） | Tab 切换清爽无拥挤感，菜单栏支持「趣味手势 / 圆形扇区 / 极简数字」三风格实时切换与预览 | 2026-12-10 已完成（`MenuBarIconRenderer.swift` + `SettingsView.swift` + `AppDelegate.swift`，已重打 Release `.dmg` 并安装） |
+| **T2.12** | `[x]` | Swift / AppKit | MacBook 刘海屏专属周围动效（`NotchOverlayController`）：精准探测物理刘海坐标，透明穿透窗口不抢焦点；识别中沿刘海 U 型边缘平滑流光动画；出结果时刘海底部均分 4 段微光绿灯（选哪个亮哪段；判断正确=整条满绿、错误=半段绿）；简答题在刘海下方灵动岛式微展核心词；支持开关与自动淡出时长自由调节 | 在 M 系列刘海屏上严丝合缝贴合刘海边缘，无鼠标阻挡，全屏/多桌面可见，支持预览与开关/淡出时长设置 | 2026-12-10 已完成（`NotchOverlayController.swift` + CoreAnimation GPU 渲染，已打包安装验证） |
 
 ---
 
 ## 四、进度与上下文回填日志（Progress Log）
 
+* **2026-12-10 15:44**
+  * **新增自定义高亮主题色选择（联动圆形扇区 + MacBook 刘海屏微光）**：
+    * 在 [AppState.swift](./app/Sources/QuestionToolsApp/AppState.swift)、[MenuBarIconRenderer.swift](./app/Sources/QuestionToolsApp/MenuBarIconRenderer.swift)、[NotchOverlayController.swift](./app/Sources/QuestionToolsApp/NotchOverlayController.swift) 与 [SettingsView.swift](./app/Sources/QuestionToolsApp/SettingsView.swift) 新增 6 组快捷主题色（翠绿/冰蓝/灵动紫/琥珀橙/玫红/极简白）+ macOS 原生 `ColorPicker` 自由取色并持久化；切换颜色后顶部菜单栏圆形扇区与刘海屏 U 型流光/分段微光灯/简答灵动岛细光条均毫秒级实时同步变色。
+* **2026-12-10 15:37**
+  * **完成 `T2.12`（MacBook 刘海屏 U 型流光 + 4 分段微光绿灯 + 简答灵动岛微展）**：
+    * 新增 [NotchOverlayController.swift](./app/Sources/QuestionToolsApp/NotchOverlayController.swift)：通过 `NSScreen.safeAreaInsets.top` 与 `auxiliaryTopLeftArea`/`auxiliaryTopRightArea` 精确计算 MacBook 物理刘海坐标（自动监听外接屏/分辨率变化，无刘海屏自动顶部居中兼容）；透明、不抢焦点、点击穿透（`ignoresMouseEvents = true`）、全屏与多桌面常驻（`fullScreenAuxiliary`）。
+    * 基于 CoreAnimation 纯 GPU 渲染：识别中沿刘海左-底-右 U 型外缘呈现平滑往返流光跑马灯；客观题在刘海正下方均分 4 段（含 E/F 自动 5/6 段）翠绿微光灯（选哪个区就亮哪段）；判断题正确=整条全绿、错误=半段绿亮；简答题在刘海下方无缝微展纯黑圆角灵动岛显示核心词。
+    * 接入 [AppState.swift](./app/Sources/QuestionToolsApp/AppState.swift)、[AppDelegate.swift](./app/Sources/QuestionToolsApp/AppDelegate.swift) 与 [SettingsView.swift](./app/Sources/QuestionToolsApp/SettingsView.swift)：提供开关、自动淡出时长（常驻 / 3s / 5s / 8s / 15s / 30s）与实时联动预览。
+* **2026-12-10 15:24**
+  * **完成 `T2.10`（多 AI 模型配置与失败自动降级链）**：
+    * Rust [models.rs](./core/question-tools-core/src/models.rs)、[config_store.rs](./core/question-tools-core/src/config_store.rs)、[ai_client.rs](./core/question-tools-core/src/ai_client.rs) 与 [engine.rs](./core/question-tools-core/src/engine.rs) 新增 `AiModelProfile` 列表与 `set_runtime_api_keys` 批量内存 Key 映射；支持按优先级顺序自动调用与失败降级（A 失败自动切换 B / C，历史记录标注 `模型名 (降级自 ...)`），兼容旧单模型 `config.json` 自动迁移及本地 Ollama 免 Key 调用；新增 Mock HTTP 多模型降级单元测试通过（Rust 8/8）。
+    * Swift [KeychainStore.swift](./app/Sources/QuestionToolsApp/KeychainStore.swift) 支持按模型 ID 独立存储/删除 Keychain API Key 并无感兼容旧版默认 Key。
+  * **完成 `T2.11`（设置页拆分为独立 Tab + 菜单栏「圆形扇区」模式）**：
+    * 主窗口拆分 5 个独立 Tab 页：`解析与历史` / `AI 模型` / `Chrome 插件` / `触发与展示` / `系统权限`（[QuestionToolsApp.swift](./app/Sources/QuestionToolsApp/QuestionToolsApp.swift)、[SettingsView.swift](./app/Sources/QuestionToolsApp/SettingsView.swift)、[AppDelegate.swift](./app/Sources/QuestionToolsApp/AppDelegate.swift)）。
+    * [MenuBarIconRenderer.swift](./app/Sources/QuestionToolsApp/MenuBarIconRenderer.swift) 与 [AppState.swift](./app/Sources/QuestionToolsApp/AppState.swift) 新增「圆形扇区」模式：单个圆按选项顺时针均分 4 扇区（1=右上、2=右下、3=左下、4=左上；含 E/F 自动 5/6 等分），**选哪个区域就点亮哪个区域为翠绿色**（如多选 `AD` 同时绿亮 1、4 两区），待机空心圆环 `○`，判断 `正确=全绿满圆、错误=绿半圆`；顶部菜单栏下拉与设置页均支持三风格实时切换与预览。
 * **2026-12-10 15:03**
   * **新增顶部菜单栏「趣味单色矢量手势」模式 + 「数字 / 手势」一键切换**：
     * 升级 [MenuBarIconRenderer.swift](./app/Sources/QuestionToolsApp/MenuBarIconRenderer.swift)：矢量手绘 16×18pt 单色模板手势（`isTemplate = true` 自动适配浅/深色菜单栏）——待机握拳 `✊`（0 指）、1~5 根清晰可数手指（`A/B/C/D/E → 1/2/3/4/5` 指、判断 `对/错 → 1/2` 指）、多选并排显示多个手势并带极淡分隔点防粘连，识别中保留 12 帧平滑转圈动画。

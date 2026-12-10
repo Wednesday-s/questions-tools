@@ -108,15 +108,23 @@ pub fn build_chat_completions_url(base_url: &str) -> Result<String, CoreError> {
     }
 }
 
+fn is_local_endpoint(endpoint: &str) -> bool {
+    let lower = endpoint.trim().to_ascii_lowercase();
+    lower.starts_with("http://127.0.0.1")
+        || lower.starts_with("http://localhost")
+        || lower.starts_with("http://[::1]")
+}
+
 pub fn solve_with_openai_compatible(
     config: &AiModelConfig,
     api_key: &str,
     cleaned_ocr_text: &str,
 ) -> Result<ParsedAiAnswer, CoreError> {
+    let endpoint = build_chat_completions_url(&config.base_url)?;
     let key = api_key.trim();
-    if key.is_empty() {
+    if key.is_empty() && !is_local_endpoint(&endpoint) {
         return Err(CoreError::InvalidInput {
-            message: "尚未配置 AI API Key，请先在设置页填写 API Key".to_string(),
+            message: "尚未配置 AI API Key，请先填写 API Key".to_string(),
         });
     }
     let model = config.model.trim();
@@ -126,7 +134,6 @@ pub fn solve_with_openai_compatible(
         });
     }
 
-    let endpoint = build_chat_completions_url(&config.base_url)?;
     let system_prompt = if config.system_prompt.trim().is_empty() {
         DEFAULT_SYSTEM_PROMPT
     } else {
@@ -159,8 +166,9 @@ pub fn test_openai_compatible_connection(
     config: &AiModelConfig,
     api_key: &str,
 ) -> Result<ConnectionTestResult, CoreError> {
+    let endpoint = build_chat_completions_url(&config.base_url)?;
     let key = api_key.trim();
-    if key.is_empty() {
+    if key.is_empty() && !is_local_endpoint(&endpoint) {
         return Err(CoreError::InvalidInput {
             message: "请先输入 API Key 再测试连接".to_string(),
         });
@@ -172,7 +180,6 @@ pub fn test_openai_compatible_connection(
         });
     }
 
-    let endpoint = build_chat_completions_url(&config.base_url)?;
     let req_body = ChatCompletionRequest {
         model: model.to_string(),
         temperature: 0.0,
@@ -209,14 +216,14 @@ fn send_chat_request(
             message: format!("创建 HTTP 客户端失败：{e}"),
         })?;
 
-    let resp = client
-        .post(endpoint)
-        .bearer_auth(api_key)
-        .json(body)
-        .send()
-        .map_err(|e| CoreError::Network {
-            message: format!("请求 {endpoint} 失败：{e}"),
-        })?;
+    let mut req = client.post(endpoint).json(body);
+    if !api_key.trim().is_empty() {
+        req = req.bearer_auth(api_key.trim());
+    }
+
+    let resp = req.send().map_err(|e| CoreError::Network {
+        message: format!("请求 {endpoint} 失败：{e}"),
+    })?;
 
     let status = resp.status();
     let resp_text = resp.text().map_err(|e| CoreError::Network {

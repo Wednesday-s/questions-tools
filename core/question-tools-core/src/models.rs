@@ -68,8 +68,64 @@ impl Default for AiModelConfig {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
 #[serde(default)]
+pub struct AiModelProfile {
+    pub id: String,
+    pub name: String,
+    pub enabled: bool,
+    pub base_url: String,
+    pub model: String,
+    pub system_prompt: String,
+    pub timeout_secs: u32,
+    pub temperature: f32,
+}
+
+impl Default for AiModelProfile {
+    fn default() -> Self {
+        let base = AiModelConfig::default();
+        Self {
+            id: "default".to_string(),
+            name: "主力模型（DeepSeek）".to_string(),
+            enabled: true,
+            base_url: base.base_url,
+            model: base.model,
+            system_prompt: base.system_prompt,
+            timeout_secs: base.timeout_secs,
+            temperature: base.temperature,
+        }
+    }
+}
+
+impl AiModelProfile {
+    pub fn from_ai_config(id: impl Into<String>, name: impl Into<String>, ai: &AiModelConfig) -> Self {
+        Self {
+            id: id.into(),
+            name: name.into(),
+            enabled: true,
+            base_url: ai.base_url.clone(),
+            model: ai.model.clone(),
+            system_prompt: ai.system_prompt.clone(),
+            timeout_secs: ai.timeout_secs,
+            temperature: ai.temperature,
+        }
+    }
+
+    pub fn to_ai_config(&self) -> AiModelConfig {
+        AiModelConfig {
+            base_url: self.base_url.clone(),
+            model: self.model.clone(),
+            system_prompt: self.system_prompt.clone(),
+            timeout_secs: self.timeout_secs,
+            temperature: self.temperature,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
+#[serde(default)]
 pub struct AppConfig {
     pub ai: AiModelConfig,
+    /// 多 AI 模型列表（按数组顺序作为优先级，前一个失败时自动降级到下一个已启用模型）
+    pub ai_profiles: Vec<AiModelProfile>,
     pub trigger_enabled: bool,
     /// "left" | "right" | "other"
     pub trigger_button: String,
@@ -92,8 +148,14 @@ pub struct AppConfig {
 
 impl Default for AppConfig {
     fn default() -> Self {
+        let ai = AiModelConfig::default();
         Self {
-            ai: AiModelConfig::default(),
+            ai_profiles: vec![AiModelProfile::from_ai_config(
+                "default",
+                "主力模型（DeepSeek）",
+                &ai,
+            )],
+            ai,
             trigger_enabled: true,
             trigger_button: "left".to_string(),
             trigger_clicks: 3,

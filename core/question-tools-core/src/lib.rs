@@ -13,8 +13,8 @@ pub use engine::QuestionEngine;
 pub use error::CoreError;
 pub use local_bridge::BridgeDelegate;
 pub use models::{
-    AiModelConfig, AppConfig, BridgeStatus, ConnectionTestResult, CoreHealth, QuestionRecord,
-    QuestionType, SolveQuestionRequest,
+    AiModelConfig, AiModelProfile, AppConfig, BridgeStatus, ConnectionTestResult, CoreHealth,
+    QuestionRecord, QuestionType, SolveQuestionRequest,
 };
 
 #[uniffi::export]
@@ -400,5 +400,122 @@ mod tests {
 
         engine.stop_local_bridge();
         ai_server.join().unwrap();
+    }
+
+    #[test]
+    fn multi_model_fallback_switches_from_failed_primary_to_backup() {
+        // 模型 A 返回 503 服务不可用
+        let primary_listener = TcpListener::bind("127.0.0.1:0").expect("bind primary mock");
+        let primary_addr = primary_listener.local_addr().unwrap();
+        let primary_hits = Arc::new(AtomicUsize::new(0));
+        let primary_hits_clone = Arc::clone(&primary_hits);
+
+        let primary_server = thread::spawn(move || {
+            if let Ok((mut stream, _)) = primary_listener.accept() {
+                primary_hits_clone.fetch_add(1, Ordering::SeqCst);
+                let mut buf = [0u8; 4096];
+                let _ = stream.read(&mut buf);
+                let body = r#"{"error":"rate limit exceeded"}"#;
+                let resp = format!(
+                    "HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                stream.write_all(resp.as_bytes()).unwrap();
+                stream.flush().unwrap();
+            }
+        });
+
+        // 模型 B 正常返回答案 B
+        let backup_listener = TcpListener::bind("127.0.0.1:0").expect("bind backup mock");
+        let backup_addr = backup_listener.local_addr().unwrap();
+        let backup_hits = Arc::new(AtomicUsize::new(0));
+        let backup_hits_clone = Arc::clone(&backup_hits);
+
+        let backup_server = thread::spawn(move || {
+            if let Ok((mut stream, _)) = backup_listener.accept() {
+                backup_hits_clone.fetch_add(1, Ordering::SeqCst);
+                let mut buf = [0u8; 4096];
+                let _ = stream.read(&mut buf);
+                let body = serde_json::json!({
+                    "choices": [{
+                        "message": {
+                            "content": "{\"question_type\":\"single_choice\",\"extracted_question\":\"1. 备选模型测试题\",\"dock_label\":\"B\",\"menu_bar_label\":\"答案: B\",\"explanation\":\"由备用模型 B 降级解析完成。\"}"
+                        }
+                    }]
+                })
+                .to_string();
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                stream.write_all(resp.as_bytes()).unwrap();
+                stream.flush().unwrap();
+            }
+        });
+
+        let dir = tempdir().unwrap();
+        let engine = QuestionEngine::new(dir.path().to_string_lossy().to_string()).unwrap();
+        let mut cfg = engine.get_config();
+        cfg.ai_profiles = vec![
+            AiModelProfile {
+                id: "model-a".to_string(),
+                name: "模型A".to_string(),
+                enabled: true,
+                base_url: format!("http://{primary_addr}"),
+                model: "primary-model".to_string(),
+                system_prompt: String::new(),
+                timeout_secs: 10,
+                temperature: 0.1,
+            },
+            AiModelProfile {
+                id: "model-disabled".to_string(),
+                name: "已禁用模型".to_string(),
+                enabled: false,
+                base_url: "http://127.0.0.1:1".to_string(),
+                model: "disabled-model".to_string(),
+                system_prompt: String::new(),
+                timeout_secs: 5,
+                temperature: 0.1,
+            },
+            AiModelProfile {
+                id: "model-b".to_string(),
+                name: "模型B".to_string(),
+                enabled: true,
+                base_url: format!("http://{backup_addr}"),
+                model: "backup-model".to_string(),
+                system_prompt: String::new(),
+                timeout_secs: 10,
+                temperature: 0.1,
+            },
+        ];
+        engine.save_config(cfg).unwrap();
+
+        let mut keys = std::collections::HashMap::new();
+        keys.insert("model-a".to_string(), "sk-a".to_string());
+        keys.insert("model-b".to_string(), "sk-b".to_string());
+        engine.set_runtime_api_keys(keys);
+
+        let record = engine
+            .solve_question(SolveQuestionRequest {
+                raw_ocr_text: "1. 测试多模型失败自动降级\nA. 一\nB. 二".to_string(),
+                source_app: Some("Chrome".to_string()),
+                api_key: String::new(),
+                force_refresh: true,
+            })
+            .expect("should succeed via backup model B");
+
+        assert_eq!(primary_hits.load(Ordering::SeqCst), 1);
+        assert_eq!(backup_hits.load(Ordering::SeqCst), 1);
+        assert_eq!(record.dock_label, "B");
+        assert!(
+            record.model_used.contains("backup-model") && record.model_used.contains("降级自 模型A"),
+            "unexpected model_used: {}",
+            record.model_used
+        );
+
+        primary_server.join().unwrap();
+        backup_server.join().unwrap();
     }
 }

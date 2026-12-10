@@ -6,7 +6,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use sha2::{Digest, Sha256};
 
 use crate::error::CoreError;
-use crate::models::AppConfig;
+use crate::models::{AiModelProfile, AppConfig};
 
 pub struct ConfigStore {
     config_path: PathBuf,
@@ -33,6 +33,28 @@ impl ConfigStore {
                 message: format!("解析配置文件失败：{e}"),
             })?
         };
+
+        // 兼容旧版单模型 config.json：无 ai_profiles 时自动迁移为主力模型
+        if parsed.ai_profiles.is_empty() {
+            parsed.ai_profiles = vec![AiModelProfile::from_ai_config(
+                "default",
+                "主力模型",
+                &parsed.ai,
+            )];
+        } else {
+            for (idx, profile) in parsed.ai_profiles.iter_mut().enumerate() {
+                if profile.id.trim().is_empty() {
+                    profile.id = if idx == 0 {
+                        "default".to_string()
+                    } else {
+                        format!("model-{}", idx + 1)
+                    };
+                }
+                if profile.name.trim().is_empty() {
+                    profile.name = format!("模型 {}", idx + 1);
+                }
+            }
+        }
 
         // 确保本地桥接鉴权 Token 存在且持久化
         if parsed.local_bridge_token.trim().is_empty() {

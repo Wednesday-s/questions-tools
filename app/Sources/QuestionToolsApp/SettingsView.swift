@@ -1,183 +1,517 @@
 import QuestionToolsKit
 import SwiftUI
 
-struct SettingsView: View {
+// MARK: - Tab 2: 多 AI 模型与失败自动降级
+
+struct AiModelsTabView: View {
     @ObservedObject var state: AppState
-    @ObservedObject var permissions: PermissionsManager
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                aiModelSection
-                chromeBridgeSection
-                triggerAndCaptureSection
-                displayAndCacheSection
-                permissionsSection
+            VStack(alignment: .leading, spacing: 14) {
+                headerBanner
+
+                ForEach($state.aiProfiles) { $profile in
+                    let index = state.aiProfiles.firstIndex(where: { $0.id == profile.id }) ?? 0
+                    AiModelProfileCard(
+                        profile: $profile,
+                        priorityIndex: index,
+                        totalCount: state.aiProfiles.count,
+                        isTesting: state.testingProfileIds.contains(profile.id),
+                        feedback: state.profileTestFeedback[profile.id],
+                        onMoveUp: {
+                            state.moveAiProfile(id: profile.id, offset: -1)
+                        },
+                        onMoveDown: {
+                            state.moveAiProfile(id: profile.id, offset: 1)
+                        },
+                        onTest: {
+                            state.testAiProfileConnection(id: profile.id)
+                        },
+                        onDelete: {
+                            state.deleteAiProfile(id: profile.id)
+                        },
+                        onToggleEnabled: {
+                            state.persistConfig(showToast: false)
+                        }
+                    )
+                }
             }
             .padding(20)
         }
     }
 
-    private var aiModelSection: some View {
-        GroupBox("AI 模型配置（OpenAI 兼容接口 · T1.5 / T1.7）") {
-            VStack(alignment: .leading, spacing: 12) {
+    private var headerBanner: some View {
+        GroupBox("多模型容灾降级链（OpenAI 兼容接口）") {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("调用时将按下方顺序依次尝试：#1 主力模型失败（超时、限流、欠费或接口报错）后，自动无缝降级到 #2、#3 等下一个已启用模型，并在历史记录中标注实际生效的模型。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+
                 HStack(spacing: 8) {
-                    Text("快捷预设：")
+                    Text("新增模型：")
                         .font(.caption)
                         .foregroundStyle(.secondary)
-                    Button("DeepSeek Chat") {
-                        state.applyPreset(baseUrl: "https://api.deepseek.com", model: "deepseek-chat")
-                    }
-                    Button("DeepSeek R1") {
-                        state.applyPreset(baseUrl: "https://api.deepseek.com", model: "deepseek-reasoner")
-                    }
-                    Button("OpenAI GPT-4o mini") {
-                        state.applyPreset(baseUrl: "https://api.openai.com", model: "gpt-4o-mini")
-                    }
-                    Button("Ollama 本地") {
-                        state.applyPreset(baseUrl: "http://127.0.0.1:11434", model: "qwen2.5:7b")
-                    }
-                }
-                .controlSize(.small)
 
-                Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 10) {
-                    GridRow {
-                        Text("Base URL").frame(width: 90, alignment: .trailing)
-                        TextField("https://api.deepseek.com", text: $state.aiConfig.baseUrl)
-                            .textFieldStyle(.roundedBorder)
+                    Button("+ DeepSeek Chat") {
+                        state.addAiProfilePreset(
+                            name: "DeepSeek Chat",
+                            baseUrl: "https://api.deepseek.com",
+                            model: "deepseek-chat"
+                        )
                     }
-                    GridRow {
-                        Text("模型名称").frame(width: 90, alignment: .trailing)
-                        TextField("deepseek-chat", text: $state.aiConfig.model)
-                            .textFieldStyle(.roundedBorder)
+                    Button("+ DeepSeek R1") {
+                        state.addAiProfilePreset(
+                            name: "DeepSeek R1",
+                            baseUrl: "https://api.deepseek.com",
+                            model: "deepseek-reasoner"
+                        )
                     }
-                    GridRow {
-                        Text("API Key").frame(width: 90, alignment: .trailing)
-                        SecureField("sk-...（安全存储于 macOS Keychain）", text: $state.apiKey)
-                            .textFieldStyle(.roundedBorder)
+                    Button("+ OpenAI GPT-4o mini") {
+                        state.addAiProfilePreset(
+                            name: "OpenAI 备用",
+                            baseUrl: "https://api.openai.com",
+                            model: "gpt-4o-mini"
+                        )
                     }
-                    GridRow {
-                        Text("超时(秒)").frame(width: 90, alignment: .trailing)
-                        HStack {
-                            Stepper("\(state.aiConfig.timeoutSecs) 秒", value: $state.aiConfig.timeoutSecs, in: 5...120, step: 5)
-                            Spacer()
-                        }
+                    Button("+ Ollama 本地") {
+                        state.addAiProfilePreset(
+                            name: "Ollama 本地兜底",
+                            baseUrl: "http://127.0.0.1:11434",
+                            model: "qwen2.5:7b"
+                        )
                     }
-                    GridRow {
-                        Text("自定义提示词").frame(width: 90, alignment: .trailing)
-                        TextField("留空则使用内置结构化答题 Prompt", text: $state.aiConfig.systemPrompt)
-                            .textFieldStyle(.roundedBorder)
+                    Button("+ 自定义") {
+                        state.addAiProfilePreset(
+                            name: "自定义模型 \(state.aiProfiles.count + 1)",
+                            baseUrl: "https://api.openai.com",
+                            model: ""
+                        )
                     }
-                }
 
-                HStack(spacing: 12) {
-                    Button("保存配置") {
+                    Spacer()
+
+                    Button("保存全部配置") {
                         state.persistConfig(showToast: true)
                     }
                     .buttonStyle(.borderedProminent)
-
-                    Button(state.isTestingConnection ? "测试中…" : "测试连通性") {
-                        state.testAiConnection()
-                    }
-                    .disabled(state.isTestingConnection)
-
-                    if let toast = state.configSavedToast {
-                        Label(toast, systemImage: "checkmark.circle.fill")
-                            .font(.caption)
-                            .foregroundStyle(.green)
-                    }
                 }
+                .controlSize(.small)
 
-                if let feedback = state.connectionTestFeedback {
-                    Label(
-                        feedback,
-                        systemImage: (state.connectionTestSucceeded == true) ? "checkmark.seal.fill" : "exclamationmark.triangle.fill"
-                    )
-                    .font(.caption)
-                    .foregroundStyle((state.connectionTestSucceeded == true) ? .green : .red)
+                if let toast = state.configSavedToast {
+                    Label(toast, systemImage: "checkmark.circle.fill")
+                        .font(.caption)
+                        .foregroundStyle(.green)
                 }
             }
             .padding(.vertical, 6)
         }
     }
+}
 
-    private var chromeBridgeSection: some View {
-        GroupBox("Chrome 浏览器插件协同（Phase 2 · DOM 优先 + OCR 回退）") {
+private struct AiModelProfileCard: View {
+    @Binding var profile: EditableAiModelProfile
+    let priorityIndex: Int
+    let totalCount: Int
+    let isTesting: Bool
+    let feedback: ModelConnectionFeedback?
+    let onMoveUp: () -> Void
+    let onMoveDown: () -> Void
+    let onTest: () -> Void
+    let onDelete: () -> Void
+    let onToggleEnabled: () -> Void
+
+    var body: some View {
+        GroupBox {
             VStack(alignment: .leading, spacing: 10) {
-                HStack(spacing: 12) {
-                    Toggle("启用本地桥接服务（仅监听 127.0.0.1）", isOn: $state.localBridgeEnabled)
-                        .onChange(of: state.localBridgeEnabled) { _, _ in
-                            state.persistConfig(showToast: false, restartBridge: true)
+                HStack(spacing: 10) {
+                    Text(priorityIndex == 0 ? "#1 主力" : "#\(priorityIndex + 1) 降级备选")
+                        .font(.caption.weight(.bold))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(
+                            (priorityIndex == 0 ? Color.accentColor : Color.secondary).opacity(0.16),
+                            in: Capsule()
+                        )
+                        .foregroundStyle(priorityIndex == 0 ? Color.accentColor : Color.secondary)
+
+                    TextField("模型备注名（例如 DeepSeek 主力）", text: $profile.name)
+                        .textFieldStyle(.roundedBorder)
+                        .frame(maxWidth: 240)
+
+                    Toggle("启用", isOn: $profile.enabled)
+                        .toggleStyle(.switch)
+                        .controlSize(.small)
+                        .onChange(of: profile.enabled) { _, _ in
+                            onToggleEnabled()
                         }
 
                     Spacer()
 
-                    HStack(spacing: 6) {
-                        Circle()
-                            .fill(state.bridgeRunning ? Color.green : Color.secondary)
-                            .frame(width: 8, height: 8)
-                        Text(state.bridgeRunning ? "服务运行中 (:\(state.localBridgePort))" : "服务未运行")
-                            .font(.caption.weight(.medium))
+                    Button {
+                        onMoveUp()
+                    } label: {
+                        Image(systemName: "arrow.up")
                     }
-
-                    HStack(spacing: 6) {
-                        Circle()
-                            .fill(state.chromeConnected ? Color.blue : Color.orange)
-                            .frame(width: 8, height: 8)
-                        Text(state.chromeConnected ? "Chrome 插件在线" : "等待插件连接")
-                            .font(.caption.weight(.medium))
-                    }
-                }
-
-                HStack(spacing: 10) {
-                    Text("本地鉴权 Token：")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    Text(state.localBridgeToken.isEmpty ? "—" : state.localBridgeToken)
-                        .font(.system(.caption, design: .monospaced))
-                        .textSelection(.enabled)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 4)
-                        .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 6))
-
-                    Button("复制 Token") {
-                        state.copyBridgeTokenToPasteboard()
-                    }
+                    .buttonStyle(.bordered)
                     .controlSize(.small)
+                    .disabled(priorityIndex == 0)
+                    .help("提高优先级")
 
-                    Button("重置") {
-                        state.regenerateBridgeToken()
+                    Button {
+                        onMoveDown()
+                    } label: {
+                        Image(systemName: "arrow.down")
                     }
+                    .buttonStyle(.bordered)
                     .controlSize(.small)
+                    .disabled(priorityIndex >= totalCount - 1)
+                    .help("降低优先级")
 
-                    Button("导出并打开 Chrome 插件目录") {
-                        state.exportAndRevealChromeExtension()
+                    Button(isTesting ? "测试中…" : "测试连通性") {
+                        onTest()
                     }
+                    .buttonStyle(.bordered)
                     .controlSize(.small)
+                    .disabled(isTesting)
+
+                    Button(role: .destructive) {
+                        onDelete()
+                    } label: {
+                        Image(systemName: "trash")
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .disabled(totalCount <= 1)
+                    .help("删除此模型（至少保留 1 个）")
                 }
 
-                if let msg = state.bridgeStatusMessage {
-                    Text(msg)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 8) {
+                    GridRow {
+                        Text("Base URL").frame(width: 84, alignment: .trailing).font(.caption)
+                        TextField("https://api.deepseek.com", text: $profile.baseUrl)
+                            .textFieldStyle(.roundedBorder)
+                    }
+                    GridRow {
+                        Text("模型名称").frame(width: 84, alignment: .trailing).font(.caption)
+                        TextField("deepseek-chat", text: $profile.model)
+                            .textFieldStyle(.roundedBorder)
+                    }
+                    GridRow {
+                        Text("API Key").frame(width: 84, alignment: .trailing).font(.caption)
+                        SecureField(
+                            profile.isLocalEndpoint
+                                ? "本地服务可留空（或按需填写 Key）"
+                                : "sk-...（独立加密存储于 macOS Keychain）",
+                            text: $profile.apiKey
+                        )
+                        .textFieldStyle(.roundedBorder)
+                    }
+                    GridRow {
+                        Text("超时(秒)").frame(width: 84, alignment: .trailing).font(.caption)
+                        HStack {
+                            Stepper("\(profile.timeoutSecs) 秒", value: $profile.timeoutSecs, in: 5...120, step: 5)
+                            Text("超时后自动触发下一个备选模型降级")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                        }
+                    }
+                    GridRow {
+                        Text("自定义提示词").frame(width: 84, alignment: .trailing).font(.caption)
+                        TextField("留空则使用内置结构化答题 Prompt", text: $profile.systemPrompt)
+                            .textFieldStyle(.roundedBorder)
+                    }
                 }
+                .opacity(profile.enabled ? 1.0 : 0.55)
 
-                if state.chromeConnected && !state.lastChromePageTitle.isEmpty {
-                    Text("最近活跃标签页：\(state.lastChromePageTitle)")
-                        .font(.caption)
-                        .foregroundStyle(.blue)
-                }
-
-                Text("安装方式：点击上方「导出并打开 Chrome 插件目录」→ 在 Chrome 打开 chrome://extensions → 开启「开发者模式」→ 点击「加载已解压的扩展程序」选中该文件夹 → 粘贴上方 Token 即可自动协同。")
+                if let feedback {
+                    Label(
+                        feedback.message,
+                        systemImage: feedback.ok ? "checkmark.seal.fill" : "exclamationmark.triangle.fill"
+                    )
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(feedback.ok ? .green : .red)
+                }
+            }
+            .padding(.vertical, 4)
+        }
+    }
+}
+
+// MARK: - Tab 3: Chrome 插件协同
+
+struct ChromeBridgeTabView: View {
+    @ObservedObject var state: AppState
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                GroupBox("Chrome 浏览器插件协同（DOM 优先 · 多题点哪道解哪道 · OCR 回退）") {
+                    VStack(alignment: .leading, spacing: 12) {
+                        HStack(spacing: 12) {
+                            Toggle("启用本地桥接服务（仅监听 127.0.0.1）", isOn: $state.localBridgeEnabled)
+                                .onChange(of: state.localBridgeEnabled) { _, _ in
+                                    state.persistConfig(showToast: false, restartBridge: true)
+                                }
+
+                            Spacer()
+
+                            HStack(spacing: 6) {
+                                Circle()
+                                    .fill(state.bridgeRunning ? Color.green : Color.secondary)
+                                    .frame(width: 8, height: 8)
+                                Text(state.bridgeRunning ? "服务运行中 (:\(state.localBridgePort))" : "服务未运行")
+                                    .font(.caption.weight(.medium))
+                            }
+
+                            HStack(spacing: 6) {
+                                Circle()
+                                    .fill(state.chromeConnected ? Color.blue : Color.orange)
+                                    .frame(width: 8, height: 8)
+                                Text(state.chromeConnected ? "Chrome 插件在线" : "等待插件连接")
+                                    .font(.caption.weight(.medium))
+                            }
+                        }
+
+                        Divider()
+
+                        HStack(spacing: 10) {
+                            Text("本地鉴权 Token：")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            Text(state.localBridgeToken.isEmpty ? "—" : state.localBridgeToken)
+                                .font(.system(.caption, design: .monospaced))
+                                .textSelection(.enabled)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 4)
+                                .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 6))
+
+                            Button("复制 Token") {
+                                state.copyBridgeTokenToPasteboard()
+                            }
+                            .controlSize(.small)
+
+                            Button("重置") {
+                                state.regenerateBridgeToken()
+                            }
+                            .controlSize(.small)
+
+                            Button("导出并打开 Chrome 插件目录") {
+                                state.exportAndRevealChromeExtension()
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.small)
+                        }
+
+                        if let msg = state.bridgeStatusMessage {
+                            Text(msg)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+
+                        if state.chromeConnected && !state.lastChromePageTitle.isEmpty {
+                            Text("最近活跃标签页：\(state.lastChromePageTitle)")
+                                .font(.caption)
+                                .foregroundStyle(.blue)
+                        }
+                    }
+                    .padding(.vertical, 6)
+                }
+
+                GroupBox("安装与使用说明") {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("1. 点击上方「导出并打开 Chrome 插件目录」按钮；")
+                        Text("2. 在 Chrome 地址栏打开 chrome://extensions/ 并开启右上角「开发者模式」；")
+                        Text("3. 点击「加载已解压的扩展程序」，选中刚打开的 chrome-extension 文件夹；")
+                        Text("4. 点击上方「复制 Token」，在 Chrome 扩展弹窗粘贴并点击「保存并连接」即可。")
+                        Divider()
+                        Text("• 多题页面：在目标题目上或题旁连点 3 次即可精准「点哪道解哪道」；")
+                            .foregroundStyle(.secondary)
+                        Text("• 实时右键菜单：识别完成后右击网页任意位置可直接查看答案、题目与解析摘要。")
+                            .foregroundStyle(.secondary)
+                    }
+                    .font(.caption)
+                    .padding(.vertical, 4)
+                }
+            }
+            .padding(20)
+        }
+    }
+}
+
+// MARK: - Tab 4: 触发与菜单栏展示
+
+struct TriggerAndDisplayTabView: View {
+    @ObservedObject var state: AppState
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                displayAndCacheSection
+                notchEffectSection
+                triggerAndCaptureSection
+            }
+            .padding(20)
+        }
+        .onAppear {
+            state.refreshNotchGeometryStatus()
+        }
+    }
+
+    private var notchEffectSection: some View {
+        GroupBox("MacBook 刘海屏周围微光动效（不抢焦点 · 点击穿透）") {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 12) {
+                    Toggle("启用刘海屏周围微光与简答微展", isOn: $state.notchEffectEnabled)
+                    Spacer()
+                    Text(state.notchStatusSummary)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+
+                HStack(spacing: 12) {
+                    Text("结果自动淡出：")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Picker("", selection: $state.notchAutoFadeSeconds) {
+                        Text("常驻").tag(0.0)
+                        Text("3 秒").tag(3.0)
+                        Text("5 秒").tag(5.0)
+                        Text("8 秒").tag(8.0)
+                        Text("15 秒").tag(15.0)
+                        Text("30 秒").tag(30.0)
+                    }
+                    .pickerStyle(.segmented)
+                    .frame(maxWidth: 360)
+                    .disabled(!state.notchEffectEnabled)
+                }
+
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("• 识别中：紧贴物理刘海左-底-右 U 型外缘呈现平滑往返翠绿流光跑马灯。")
+                    Text("• 单选 / 多选：刘海正下方从左到右均分 4 段（1=A、2=B、3=C、4=D），选哪个区域就绿亮哪段。")
+                    Text("• 判断 / 简答：判断正确 = 整条全绿、错误 = 半段绿亮；简答题在刘海下方微展黑色灵动岛核心词。")
+                }
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            }
+            .padding(.vertical, 6)
+        }
+    }
+
+    private var displayAndCacheSection: some View {
+        GroupBox("顶部菜单栏静默展示（纯菜单栏模式 · 隐藏 Dock 图标）") {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(spacing: 12) {
+                    Text("菜单栏显示风格：")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Picker("", selection: $state.menuBarDisplayMode) {
+                        ForEach(MenuBarDisplayMode.allCases) { mode in
+                            Text(mode.displayName).tag(mode)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .frame(maxWidth: 340)
+                }
+
+                HStack(spacing: 12) {
+                    Text("高亮主题颜色：")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+
+                    HStack(spacing: 8) {
+                        ForEach(HighlightColorPreset.all) { preset in
+                            Button {
+                                state.highlightAccentHex = preset.hex
+                            } label: {
+                                ZStack {
+                                    Circle()
+                                        .fill(preset.swiftUIColor)
+                                        .frame(width: 18, height: 18)
+                                        .overlay(
+                                            Circle()
+                                                .strokeBorder(Color.primary.opacity(0.25), lineWidth: 0.8)
+                                        )
+                                    if state.highlightAccentHex.caseInsensitiveCompare(preset.hex) == .orderedSame {
+                                        Circle()
+                                            .strokeBorder(Color.accentColor, lineWidth: 2.0)
+                                            .frame(width: 24, height: 24)
+                                    }
+                                }
+                            }
+                            .buttonStyle(.plain)
+                            .help("\(preset.name) (\(preset.hex))")
+                        }
+                    }
+
+                    ColorPicker(
+                        "自定义",
+                        selection: Binding(
+                            get: { state.highlightAccentColor },
+                            set: { state.highlightAccentColor = $0 }
+                        ),
+                        supportsOpacity: false
+                    )
+                    .font(.caption)
+                    .fixedSize()
+
+                    Text(state.highlightAccentHex)
+                        .font(.system(.caption, design: .monospaced))
+                        .foregroundStyle(.secondary)
+
+                    Spacer()
+                }
+
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("• 趣味手势：待机握拳 ✊；1~4 根手指对应 A~D / 对错（1=对，2=错）；多选并排多个手势。")
+                    Text("• 圆形扇区：单个圆顺时针均分 4 区（1=右上、2=右下、3=左下、4=左上），选哪个就点亮哪个（如多选 AD 则 1、4 两区亮起）；判断 正确=满圆、错误=半圆。")
+                    Text("• 极简数字：待机显示 0；单选/多选显示 1~4 组合（如 124）；判断 1=对、2=错。")
+                }
+                .font(.caption)
+                .foregroundStyle(.secondary)
+
+                Divider()
+
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("实时预览（点击直接观察屏幕顶部菜单栏变化）：")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+
+                    HStack(spacing: 8) {
+                        Button("待机") { state.applyDisplay(style: .idle, menuBarText: "0") }
+                        Button("识别中(转圈)") { state.applyDisplay(style: .loading, menuBarText: "") }
+                        Button("单选 A(1)") { state.applyDisplay(style: .answer(label: "1", kind: .singleChoice), menuBarText: "1") }
+                        Button("单选 B(2)") { state.applyDisplay(style: .answer(label: "2", kind: .singleChoice), menuBarText: "2") }
+                        Button("单选 C(3)") { state.applyDisplay(style: .answer(label: "3", kind: .singleChoice), menuBarText: "3") }
+                        Button("单选 D(4)") { state.applyDisplay(style: .answer(label: "4", kind: .singleChoice), menuBarText: "4") }
+                    }
+                    .controlSize(.small)
+
+                    HStack(spacing: 8) {
+                        Button("多选 AD(14)") { state.applyDisplay(style: .answer(label: "14", kind: .multipleChoice), menuBarText: "14") }
+                        Button("多选 ABD(124)") { state.applyDisplay(style: .answer(label: "124", kind: .multipleChoice), menuBarText: "124") }
+                        Button("多选 全选(1234)") { state.applyDisplay(style: .answer(label: "1234", kind: .multipleChoice), menuBarText: "1234") }
+                        Button("判断 正确(满圆)") { state.applyDisplay(style: .answer(label: "1", kind: .trueFalse), menuBarText: "1") }
+                        Button("判断 错误(半圆)") { state.applyDisplay(style: .answer(label: "2", kind: .trueFalse), menuBarText: "2") }
+                        Button("简答题") { state.applyDisplay(style: .answer(label: "三次握手", kind: .shortAnswer), menuBarText: "三次握手") }
+                    }
+                    .controlSize(.small)
+                }
+
+                Divider()
+
+                Toggle("开启同题去重缓存（同一题目秒出结果，不重复消耗 AI Token）", isOn: $state.enableCache)
+                    .onChange(of: state.enableCache) { _, _ in
+                        state.persistConfig(showToast: false)
+                    }
             }
             .padding(.vertical, 6)
         }
     }
 
     private var triggerAndCaptureSection: some View {
-        GroupBox("触发方式与屏幕采集（T1.2 / T1.3）") {
+        GroupBox("全局触发器与屏幕采集范围") {
             VStack(alignment: .leading, spacing: 12) {
                 HStack(spacing: 16) {
                     Picker("触发按键", selection: $state.triggerConfig.button) {
@@ -235,71 +569,50 @@ struct SettingsView: View {
             .padding(.vertical, 6)
         }
     }
+}
 
-    private var displayAndCacheSection: some View {
-        GroupBox("顶部菜单栏展示与本地缓存（纯菜单栏模式 · 无 Dock 图标）") {
-            VStack(alignment: .leading, spacing: 10) {
-                Toggle("开启同题去重缓存（同一题目秒出结果，不重复消耗 AI Token）", isOn: $state.enableCache)
-                    .onChange(of: state.enableCache) { _, _ in
-                        state.persistConfig(showToast: false)
-                    }
+// MARK: - Tab 5: 系统权限
 
-                HStack(spacing: 12) {
-                    Text("菜单栏显示风格：")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    Picker("", selection: $state.menuBarDisplayMode) {
-                        ForEach(MenuBarDisplayMode.allCases) { mode in
-                            Text(mode.displayName).tag(mode)
-                        }
+struct PermissionsTabView: View {
+    @ObservedObject var permissions: PermissionsManager
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                GroupBox("macOS 系统权限状态") {
+                    VStack(spacing: 12) {
+                        permissionRow(
+                            title: "辅助功能（Accessibility）",
+                            subtitle: "用于监听任意应用窗口内的全局同位置连点触发",
+                            granted: permissions.hasAccessibilityPermission,
+                            action: { permissions.requestAccessibilityPermission() }
+                        )
+                        Divider()
+                        permissionRow(
+                            title: "屏幕录制（Screen Recording）",
+                            subtitle: "用于在非 Chrome 应用或 PDF/Canvas 场景下静默截屏并进行本地离线 Apple Vision OCR",
+                            granted: permissions.hasScreenRecordingPermission,
+                            action: { permissions.requestScreenRecordingPermission() }
+                        )
                     }
-                    .pickerStyle(.segmented)
-                    .frame(maxWidth: 340)
+                    .padding(.vertical, 6)
                 }
 
-                Text("支持两种单色低调风格随时一键切换（隐藏 Dock 图标，识别中均为转圈动画）：「趣味手势」用握拳表示待机、1~4 根手指表示 A~D / 对错（多选并排多手势）；「极简数字」用 0 表示待机、1~4 数字组合表示答案。")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                HStack {
+                    Button("重新检测权限状态") {
+                        permissions.refresh()
+                    }
+                    .controlSize(.small)
 
-                Divider()
-
-                HStack(spacing: 8) {
-                    Text("菜单栏预览：")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    Button("待机") { state.applyDisplay(style: .idle, menuBarText: "0") }
-                    Button("识别中(转圈)") { state.applyDisplay(style: .loading, menuBarText: "") }
-                    Button("A / 对 (1)") { state.applyDisplay(style: .answer("1", isShortAnswer: false), menuBarText: "1") }
-                    Button("B / 错 (2)") { state.applyDisplay(style: .answer("2", isShortAnswer: false), menuBarText: "2") }
-                    Button("C (3)") { state.applyDisplay(style: .answer("3", isShortAnswer: false), menuBarText: "3") }
-                    Button("D (4)") { state.applyDisplay(style: .answer("4", isShortAnswer: false), menuBarText: "4") }
-                    Button("多选 ABD (124)") { state.applyDisplay(style: .answer("124", isShortAnswer: false), menuBarText: "124") }
-                    Button("简答题") { state.applyDisplay(style: .answer("三次握手", isShortAnswer: true), menuBarText: "三次握手") }
+                    if permissions.allPermissionsGranted {
+                        Label("所有必需权限均已就绪", systemImage: "checkmark.seal.fill")
+                            .font(.caption)
+                            .foregroundStyle(.green)
+                    }
+                    Spacer()
                 }
-                .controlSize(.small)
             }
-            .padding(.vertical, 6)
-        }
-    }
-
-    private var permissionsSection: some View {
-        GroupBox("macOS 系统权限状态（T1.1）") {
-            VStack(spacing: 10) {
-                permissionRow(
-                    title: "辅助功能（Accessibility）",
-                    subtitle: "用于监听全局左键连点 3 次触发",
-                    granted: permissions.hasAccessibilityPermission,
-                    action: { permissions.requestAccessibilityPermission() }
-                )
-                Divider()
-                permissionRow(
-                    title: "屏幕录制（Screen Recording）",
-                    subtitle: "用于静默截取当前窗口题目画面并进行离线 Vision OCR",
-                    granted: permissions.hasScreenRecordingPermission,
-                    action: { permissions.requestScreenRecordingPermission() }
-                )
-            }
-            .padding(.vertical, 4)
+            .padding(20)
         }
     }
 
@@ -324,6 +637,8 @@ struct SettingsView: View {
                     .foregroundStyle(.green)
             } else {
                 Button("去授权", action: action)
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
             }
         }
     }

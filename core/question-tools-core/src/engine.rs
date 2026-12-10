@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
@@ -6,7 +7,7 @@ use crate::config_store::{generate_local_token, ConfigStore};
 use crate::error::CoreError;
 use crate::local_bridge::{start_bridge_server, BridgeDelegate, BridgeRuntime, BridgeTelemetry};
 use crate::models::{
-    AiModelConfig, AppConfig, BridgeStatus, ConnectionTestResult, QuestionRecord,
+    AiModelConfig, AiModelProfile, AppConfig, BridgeStatus, ConnectionTestResult, QuestionRecord,
     SolveQuestionRequest,
 };
 use crate::ocr_clean::{clean_ocr_text, compute_question_hash};
@@ -18,6 +19,7 @@ pub struct QuestionEngine {
     config: Mutex<AppConfig>,
     storage: Mutex<Storage>,
     runtime_api_key: Mutex<String>,
+    runtime_api_keys: Mutex<HashMap<String, String>>,
     bridge_runtime: Mutex<Option<BridgeRuntime>>,
     bridge_telemetry: BridgeTelemetry,
 }
@@ -28,6 +30,33 @@ impl QuestionEngine {
             .lock()
             .map(|g| g.clone())
             .unwrap_or_default()
+    }
+
+    pub(crate) fn resolve_api_key_for_profile(
+        &self,
+        profile: &AiModelProfile,
+        request_fallback_key: &str,
+        is_primary: bool,
+    ) -> String {
+        if let Ok(guard) = self.runtime_api_keys.lock() {
+            if let Some(found) = guard.get(&profile.id) {
+                let trimmed = found.trim();
+                if !trimmed.is_empty() {
+                    return trimmed.to_string();
+                }
+            }
+        }
+        if profile.id == "default" || is_primary {
+            let req_trimmed = request_fallback_key.trim();
+            if !req_trimmed.is_empty() {
+                return req_trimmed.to_string();
+            }
+            let legacy = self.runtime_api_key();
+            if !legacy.trim().is_empty() {
+                return legacy.trim().to_string();
+            }
+        }
+        String::new()
     }
 
     pub(crate) fn bridge_telemetry(&self) -> &BridgeTelemetry {
@@ -61,7 +90,75 @@ impl QuestionEngine {
             }
         }
 
-        let parsed = solve_with_openai_compatible(&cfg.ai, &request.api_key, &cleaned)?;
+        // 按优先级顺序执行多模型调用与失败自动降级（A 失败 → B → C）
+        let candidates: Vec<AiModelProfile> = if cfg.ai_profiles.is_empty() {
+            vec![AiModelProfile::from_ai_config(
+                "default",
+                "主力模型",
+                &cfg.ai,
+            )]
+        } else {
+            cfg.ai_profiles
+                .iter()
+                .filter(|p| p.enabled)
+                .cloned()
+                .collect()
+        };
+
+        if candidates.is_empty() {
+            return Err(CoreError::InvalidInput {
+                message: "当前没有已启用的 AI 模型，请前往「AI 模型」页面至少启用一个模型。"
+                    .to_string(),
+            });
+        }
+
+        let mut failures: Vec<String> = Vec::new();
+        let mut failed_names: Vec<String> = Vec::new();
+        let mut solved: Option<(crate::ai_client::ParsedAiAnswer, String)> = None;
+
+        for (idx, profile) in candidates.iter().enumerate() {
+            let api_key =
+                self.resolve_api_key_for_profile(profile, &request.api_key, idx == 0);
+            let model_cfg = profile.to_ai_config();
+            match solve_with_openai_compatible(&model_cfg, &api_key, &cleaned) {
+                Ok(parsed) => {
+                    let display_name = if profile.model.trim().is_empty() {
+                        profile.name.trim().to_string()
+                    } else {
+                        profile.model.trim().to_string()
+                    };
+                    let model_used = if failed_names.is_empty() {
+                        display_name
+                    } else {
+                        format!("{display_name} (降级自 {})", failed_names.join("→"))
+                    };
+                    solved = Some((parsed, model_used));
+                    break;
+                }
+                Err(err) => {
+                    let label = if profile.name.trim().is_empty() {
+                        profile.model.trim().to_string()
+                    } else {
+                        profile.name.trim().to_string()
+                    };
+                    failed_names.push(label.clone());
+                    failures.push(format!("• {label}（{}）：{err}", profile.model.trim()));
+                }
+            }
+        }
+
+        let (parsed, model_used) = match solved {
+            Some(v) => v,
+            None => {
+                return Err(CoreError::Network {
+                    message: format!(
+                        "全部 {} 个已启用模型均调用失败：\n{}",
+                        candidates.len(),
+                        failures.join("\n")
+                    ),
+                });
+            }
+        };
 
         let guard = self.storage.lock().map_err(|_| CoreError::Storage {
             message: "数据库锁异常".to_string(),
@@ -74,7 +171,7 @@ impl QuestionEngine {
             dock_label: &parsed.dock_label,
             menu_bar_label: &parsed.menu_bar_label,
             explanation: &parsed.explanation,
-            model_used: cfg.ai.model.trim(),
+            model_used: &model_used,
             source_app: request.source_app.as_deref(),
         })?;
         self.bridge_telemetry
@@ -103,6 +200,7 @@ impl QuestionEngine {
             config: Mutex::new(loaded_config),
             storage: Mutex::new(storage),
             runtime_api_key: Mutex::new(String::new()),
+            runtime_api_keys: Mutex::new(HashMap::new()),
             bridge_runtime: Mutex::new(None),
             bridge_telemetry: BridgeTelemetry::default(),
         }))
@@ -116,9 +214,35 @@ impl QuestionEngine {
     }
 
     pub fn save_config(&self, config: AppConfig) -> Result<(), CoreError> {
+        let old_cfg = self.get_config();
         let mut normalized = config;
+
+        if normalized.ai_profiles.is_empty() {
+            normalized.ai_profiles = vec![AiModelProfile::from_ai_config(
+                "default",
+                "主力模型",
+                &normalized.ai,
+            )];
+        } else if normalized.ai_profiles == old_cfg.ai_profiles && normalized.ai != old_cfg.ai {
+            // 兼容旧调用方直接修改 cfg.ai 的场景
+            if let Some(first) = normalized.ai_profiles.first_mut() {
+                first.base_url = normalized.ai.base_url.clone();
+                first.model = normalized.ai.model.clone();
+                first.system_prompt = normalized.ai.system_prompt.clone();
+                first.timeout_secs = normalized.ai.timeout_secs;
+                first.temperature = normalized.ai.temperature;
+            }
+        } else if let Some(primary) = normalized
+            .ai_profiles
+            .iter()
+            .find(|p| p.enabled)
+            .or_else(|| normalized.ai_profiles.first())
+        {
+            normalized.ai = primary.to_ai_config();
+        }
+
         if normalized.local_bridge_token.trim().is_empty() {
-            normalized.local_bridge_token = self.get_config().local_bridge_token;
+            normalized.local_bridge_token = old_cfg.local_bridge_token;
             if normalized.local_bridge_token.trim().is_empty() {
                 normalized.local_bridge_token = generate_local_token();
             }
@@ -131,10 +255,32 @@ impl QuestionEngine {
         Ok(())
     }
 
-    /// 将 Swift Keychain 中读取的 API Key 仅缓存在内存中，供本地 Chrome 桥接服务调用 AI 时使用（绝不写入配置文件）。
+    /// 将 Swift Keychain 中读取的默认 API Key 缓存在内存中（绝不写入配置文件）。
     pub fn set_runtime_api_key(&self, api_key: String) {
+        let trimmed = api_key.trim().to_string();
         if let Ok(mut guard) = self.runtime_api_key.lock() {
-            *guard = api_key.trim().to_string();
+            *guard = trimmed.clone();
+        }
+        if let Ok(mut map) = self.runtime_api_keys.lock() {
+            if !trimmed.is_empty() {
+                map.entry("default".to_string()).or_insert(trimmed);
+            }
+        }
+    }
+
+    /// 批量更新多模型运行时 API Key 映射（profile_id -> api_key），仅驻留内存不落盘。
+    pub fn set_runtime_api_keys(&self, api_keys: HashMap<String, String>) {
+        let cleaned: HashMap<String, String> = api_keys
+            .into_iter()
+            .map(|(k, v)| (k, v.trim().to_string()))
+            .collect();
+        if let Some(default_key) = cleaned.get("default") {
+            if let Ok(mut guard) = self.runtime_api_key.lock() {
+                *guard = default_key.clone();
+            }
+        }
+        if let Ok(mut map) = self.runtime_api_keys.lock() {
+            *map = cleaned;
         }
     }
 

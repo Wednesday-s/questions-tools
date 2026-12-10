@@ -8,7 +8,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     private var mainWindow: NSWindow?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        // 彻底隐藏 Dock 图标，以纯顶部菜单栏应用方式运行
         NSApp.setActivationPolicy(.accessory)
         setupStandardMainMenu()
 
@@ -40,12 +39,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
-        // 关闭主窗口后继续常驻顶部菜单栏后台运行
         false
     }
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
-        // 点击关闭按钮（×）或 ⌘W 时仅隐藏窗口到菜单栏，保留状态以便随时秒开
         sender.orderOut(nil)
         return false
     }
@@ -100,13 +97,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
                 menu.addItem(preview)
             }
 
-            let idleLabel = state.menuBarDisplayMode == .gesture ? "✊" : "0"
-            let clearBadgeItem = NSMenuItem(title: "恢复待机显示（\(idleLabel)）", action: #selector(clearMenuBarAnswer), keyEquivalent: "")
+            let idleSymbol: String
+            switch state.menuBarDisplayMode {
+            case .gesture: idleSymbol = "✊"
+            case .circle: idleSymbol = "○"
+            case .numeric: idleSymbol = "0"
+            }
+            let clearBadgeItem = NSMenuItem(title: "恢复待机显示（\(idleSymbol)）", action: #selector(clearMenuBarAnswer), keyEquivalent: "")
             clearBadgeItem.target = self
             menu.addItem(clearBadgeItem)
         } else if let err = state.lastErrorMessage {
             menu.addItem(NSMenuItem.separator())
-            let errItem = NSMenuItem(title: "状态异常：\(String(err.prefix(38)))", action: #selector(openSettings), keyEquivalent: "")
+            let errItem = NSMenuItem(title: "状态异常：\(String(err.prefix(38)))", action: #selector(openAiModels), keyEquivalent: "")
             errItem.target = self
             menu.addItem(errItem)
         }
@@ -114,8 +116,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         menu.addItem(NSMenuItem.separator())
 
         let isWindowVisible = mainWindow?.isVisible == true
-        let openHistoryItem = NSMenuItem(title: "查看完整解析与历史", action: #selector(openHistory), keyEquivalent: "o")
-        let settingsItem = NSMenuItem(title: "打开配置与权限…", action: #selector(openSettings), keyEquivalent: ",")
+        let openHistoryItem = NSMenuItem(title: "解析与历史", action: #selector(openHistory), keyEquivalent: "o")
+        let aiModelsItem = NSMenuItem(title: "AI 模型与降级配置…", action: #selector(openAiModels), keyEquivalent: ",")
+        let chromeItem = NSMenuItem(title: "Chrome 插件协同…", action: #selector(openChromeBridge), keyEquivalent: "")
+        let triggerItem = NSMenuItem(title: "触发与菜单栏展示…", action: #selector(openTriggerAndDisplay), keyEquivalent: "")
+        let permissionsItem = NSMenuItem(title: "系统权限状态…", action: #selector(openPermissions), keyEquivalent: "")
         let hideWindowItem = NSMenuItem(title: "隐藏主窗口", action: #selector(hideMainWindow), keyEquivalent: "")
 
         let triggerNowItem = NSMenuItem(title: "立即识别当前窗口", action: #selector(triggerManualSolve), keyEquivalent: "r")
@@ -124,19 +129,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
 
         let pauseTitle = state.triggerConfig.enabled ? "暂停连点监听" : "恢复连点监听"
         let pauseItem = NSMenuItem(title: pauseTitle, action: #selector(togglePause), keyEquivalent: "p")
-        let nextStyleTitle = state.menuBarDisplayMode == .gesture
-            ? "切换为极简数字显示（0 / 1234）"
-            : "切换为趣味手势显示（✊ / 1~4指）"
-        let switchDisplayModeItem = NSMenuItem(title: nextStyleTitle, action: #selector(toggleDisplayMode), keyEquivalent: "")
+
+        // 菜单栏显示风格子菜单（三风格一键秒切）
+        let styleParent = NSMenuItem(title: "菜单栏显示风格（\(state.menuBarDisplayMode.displayName)）", action: nil, keyEquivalent: "")
+        let styleSubmenu = NSMenu()
+        for mode in MenuBarDisplayMode.allCases {
+            let item = NSMenuItem(title: mode.menuTitle, action: #selector(selectDisplayMode(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = mode.rawValue
+            item.state = (mode == state.menuBarDisplayMode) ? .on : .off
+            styleSubmenu.addItem(item)
+        }
+        styleParent.submenu = styleSubmenu
+
+        let notchToggleTitle = state.notchEffectEnabled ? "刘海屏微光效果：已开启" : "刘海屏微光效果：已关闭"
+        let notchToggleItem = NSMenuItem(title: notchToggleTitle, action: #selector(toggleNotchEffect), keyEquivalent: "")
+
         let exportExtItem = NSMenuItem(title: "导出并打开 Chrome 插件目录", action: #selector(exportChromeExtension), keyEquivalent: "")
         let quitItem = NSMenuItem(title: "退出 QuestionTools", action: #selector(quitApp), keyEquivalent: "q")
 
-        [openHistoryItem, settingsItem, hideWindowItem, triggerNowItem, reSolveItem, pauseItem, switchDisplayModeItem, exportExtItem, quitItem].forEach {
-            $0.target = self
-        }
+        [
+            openHistoryItem, aiModelsItem, chromeItem, triggerItem, permissionsItem,
+            hideWindowItem, triggerNowItem, reSolveItem, pauseItem, notchToggleItem, exportExtItem, quitItem
+        ].forEach { $0.target = self }
 
         menu.addItem(openHistoryItem)
-        menu.addItem(settingsItem)
+        menu.addItem(aiModelsItem)
+        menu.addItem(chromeItem)
+        menu.addItem(triggerItem)
+        menu.addItem(permissionsItem)
         if isWindowVisible {
             menu.addItem(hideWindowItem)
         }
@@ -144,7 +165,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         menu.addItem(triggerNowItem)
         menu.addItem(reSolveItem)
         menu.addItem(pauseItem)
-        menu.addItem(switchDisplayModeItem)
+        menu.addItem(styleParent)
+        menu.addItem(notchToggleItem)
         menu.addItem(NSMenuItem.separator())
         menu.addItem(exportExtItem)
         menu.addItem(NSMenuItem.separator())
@@ -157,14 +179,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         }
 
         let rootView = MainWindowView(state: AppState.shared, permissions: AppState.shared.permissions)
-            .frame(minWidth: 780, minHeight: 560)
+            .frame(minWidth: 860, minHeight: 600)
         let hostingController = NSHostingController(rootView: rootView)
 
         let window = NSWindow(contentViewController: hostingController)
         window.title = "QuestionTools"
         window.styleMask = [.titled, .closable, .miniaturizable, .resizable]
-        window.setContentSize(NSSize(width: 920, height: 640))
-        window.minSize = NSSize(width: 780, height: 560)
+        window.setContentSize(NSSize(width: 980, height: 680))
+        window.minSize = NSSize(width: 860, height: 600)
         window.center()
         window.isReleasedWhenClosed = false
         window.delegate = self
@@ -182,8 +204,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         window.makeKeyAndOrderFront(nil)
     }
 
-    /// 为 LSUIElement / .accessory 应用显式配置标准编辑与窗口快捷键菜单，
-    /// 确保设置页输入框内 ⌘C / ⌘V / ⌘X / ⌘A / ⌘Z / ⌘W / ⌘Q 全部原生可用。
     private func setupStandardMainMenu() {
         let mainMenu = NSMenu()
 
@@ -221,8 +241,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         bringMainWindowToFront(switchTab: .history)
     }
 
-    @objc private func openSettings() {
-        bringMainWindowToFront(switchTab: .settings)
+    @objc private func openAiModels() {
+        bringMainWindowToFront(switchTab: .aiModels)
+    }
+
+    @objc private func openChromeBridge() {
+        bringMainWindowToFront(switchTab: .chromeBridge)
+    }
+
+    @objc private func openTriggerAndDisplay() {
+        bringMainWindowToFront(switchTab: .triggerAndDisplay)
+    }
+
+    @objc private func openPermissions() {
+        bringMainWindowToFront(switchTab: .permissions)
     }
 
     @objc private func hideMainWindow() {
@@ -245,8 +277,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         AppState.shared.toggleTriggerEnabled()
     }
 
-    @objc private func toggleDisplayMode() {
-        AppState.shared.toggleMenuBarDisplayMode()
+    @objc private func selectDisplayMode(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String,
+              let mode = MenuBarDisplayMode(rawValue: raw)
+        else { return }
+        AppState.shared.setMenuBarDisplayMode(mode)
+    }
+
+    @objc private func toggleNotchEffect() {
+        AppState.shared.toggleNotchEffectEnabled()
     }
 
     @objc private func exportChromeExtension() {
