@@ -1,7 +1,8 @@
 use std::io::Read;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use chrono::Utc;
@@ -25,12 +26,14 @@ pub struct BridgeRuntime {
     pub port: u16,
     stop_flag: Arc<AtomicBool>,
     server: Arc<Server>,
+    engine: Arc<QuestionEngine>,
     thread: Option<JoinHandle<()>>,
 }
 
 impl BridgeRuntime {
     pub fn stop(&mut self) {
         self.stop_flag.store(true, Ordering::SeqCst);
+        self.engine.bridge_telemetry().wake_all_waiters();
         self.server.unblock();
         if let Some(handle) = self.thread.take() {
             let _ = handle.join();
@@ -44,11 +47,40 @@ impl Drop for BridgeRuntime {
     }
 }
 
-#[derive(Default)]
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct BridgeSnapshot {
+    pub session_id: String,
+    pub revision: u64,
+    pub is_solving: bool,
+    pub latest_mode: Option<String>,
+    pub last_error: Option<String>,
+    pub latest_record: Option<QuestionRecord>,
+}
+
 pub struct BridgeTelemetry {
     pub last_heartbeat_ms: AtomicI64,
     pub last_trigger_ms: AtomicI64,
-    pub latest_record: Mutex<Option<QuestionRecord>>,
+    state: Mutex<BridgeSnapshot>,
+    state_changed: Condvar,
+}
+
+impl Default for BridgeTelemetry {
+    fn default() -> Self {
+        let session_id = format!(
+            "qt-{}-{}",
+            Utc::now().timestamp_millis(),
+            std::process::id()
+        );
+        Self {
+            last_heartbeat_ms: AtomicI64::new(0),
+            last_trigger_ms: AtomicI64::new(0),
+            state: Mutex::new(BridgeSnapshot {
+                session_id,
+                ..BridgeSnapshot::default()
+            }),
+            state_changed: Condvar::new(),
+        }
+    }
 }
 
 impl BridgeTelemetry {
@@ -86,6 +118,89 @@ impl BridgeTelemetry {
         };
         let now = Utc::now().timestamp_millis();
         now >= last && (now - last) <= (window_ms as i64)
+    }
+
+    pub fn snapshot(&self) -> BridgeSnapshot {
+        self.state
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default()
+    }
+
+    pub fn publish_solving_started(&self, mode: &str) {
+        if let Ok(mut guard) = self.state.lock() {
+            guard.revision = guard.revision.saturating_add(1);
+            guard.is_solving = true;
+            guard.latest_mode = Some(mode.to_string());
+            guard.last_error = None;
+            self.state_changed.notify_all();
+        }
+    }
+
+    pub fn publish_record_solved(&self, record: QuestionRecord, mode: &str) {
+        if let Ok(mut guard) = self.state.lock() {
+            guard.revision = guard.revision.saturating_add(1);
+            guard.is_solving = false;
+            guard.latest_mode = Some(mode.to_string());
+            guard.last_error = None;
+            guard.latest_record = Some(record);
+            self.state_changed.notify_all();
+        }
+    }
+
+    pub fn publish_error(&self, message: &str) {
+        if let Ok(mut guard) = self.state.lock() {
+            guard.revision = guard.revision.saturating_add(1);
+            guard.is_solving = false;
+            guard.last_error = Some(message.to_string());
+            self.state_changed.notify_all();
+        }
+    }
+
+    pub fn wake_all_waiters(&self) {
+        self.state_changed.notify_all();
+    }
+
+    /// 阻塞等待直到版本号大于 `since_revision`、会话切换（App 重启）、超时或服务停止。
+    pub fn wait_for_change(
+        &self,
+        since_revision: u64,
+        client_session: Option<&str>,
+        timeout: Duration,
+        stop_flag: &AtomicBool,
+    ) -> BridgeSnapshot {
+        let deadline = Instant::now() + timeout;
+        let Ok(mut guard) = self.state.lock() else {
+            return BridgeSnapshot::default();
+        };
+
+        if let Some(cs) = client_session {
+            if !cs.is_empty() && cs != guard.session_id {
+                return guard.clone();
+            }
+        }
+
+        while guard.revision <= since_revision && !stop_flag.load(Ordering::SeqCst) {
+            let now = Instant::now();
+            if now >= deadline {
+                break;
+            }
+            let remaining = deadline - now;
+            match self.state_changed.wait_timeout(guard, remaining) {
+                Ok((next_guard, wait_res)) => {
+                    guard = next_guard;
+                    if wait_res.timed_out() {
+                        break;
+                    }
+                }
+                Err(poisoned) => {
+                    guard = poisoned.into_inner().0;
+                    break;
+                }
+            }
+        }
+
+        guard.clone()
     }
 }
 
@@ -136,6 +251,11 @@ struct TriggerSyncPayload {
 #[derive(Debug, Serialize)]
 struct StatusResponse {
     ok: bool,
+    session_id: String,
+    revision: u64,
+    is_solving: bool,
+    latest_mode: Option<String>,
+    last_error: Option<String>,
     trigger: TriggerSyncPayload,
     latest_record: Option<QuestionRecord>,
 }
@@ -143,6 +263,8 @@ struct StatusResponse {
 #[derive(Debug, Serialize)]
 struct SolveSuccessResponse {
     ok: bool,
+    session_id: String,
+    revision: u64,
     mode: &'static str,
     ocr_char_count: Option<usize>,
     record: QuestionRecord,
@@ -174,6 +296,7 @@ pub fn start_bridge_server(
 
     let server_loop = Arc::clone(&server);
     let stop_loop = Arc::clone(&stop_flag);
+    let engine_loop = Arc::clone(&engine);
 
     let handle = thread::spawn(move || {
         while !stop_loop.load(Ordering::SeqCst) {
@@ -182,10 +305,11 @@ pub fn start_bridge_server(
                     if stop_loop.load(Ordering::SeqCst) {
                         break;
                     }
-                    let eng = Arc::clone(&engine);
+                    let eng = Arc::clone(&engine_loop);
                     let del = Arc::clone(&delegate);
+                    let sf = Arc::clone(&stop_loop);
                     thread::spawn(move || {
-                        handle_http_request(request, eng, del, actual_port);
+                        handle_http_request(request, eng, del, actual_port, sf);
                     });
                 }
                 Err(_) => break,
@@ -197,6 +321,7 @@ pub fn start_bridge_server(
         port: actual_port,
         stop_flag,
         server,
+        engine,
         thread: Some(handle),
     })
 }
@@ -206,6 +331,7 @@ fn handle_http_request(
     engine: Arc<QuestionEngine>,
     delegate: Arc<dyn BridgeDelegate>,
     port: u16,
+    stop_flag: Arc<AtomicBool>,
 ) {
     let origin = header_value(&request, "Origin");
 
@@ -215,7 +341,12 @@ fn handle_http_request(
         return;
     }
 
-    let url_path = request.url().split('?').next().unwrap_or("/").to_string();
+    let raw_url = request.url().to_string();
+    let (url_path, query_str) = match raw_url.split_once('?') {
+        Some((p, q)) => (p.to_string(), Some(q.to_string())),
+        None => (raw_url, None),
+    };
+
     let method = request.method().clone();
     let cfg = engine.get_config();
     let supplied_token = header_value(&request, "X-QT-Token").unwrap_or_default();
@@ -250,24 +381,28 @@ fn handle_http_request(
     match (method, url_path.as_str()) {
         (Method::Get, "/v1/status") => {
             engine.bridge_telemetry().record_heartbeat();
-            let latest = engine
-                .bridge_telemetry()
-                .latest_record
-                .lock()
-                .ok()
-                .and_then(|g| g.clone());
-            let payload = StatusResponse {
-                ok: true,
-                trigger: TriggerSyncPayload {
-                    enabled: cfg.trigger_enabled,
-                    button: cfg.trigger_button,
-                    clicks: cfg.trigger_clicks,
-                    max_distance_px: cfg.trigger_max_distance_px,
-                    max_interval_ms: cfg.trigger_max_interval_ms,
-                    cooldown_ms: cfg.trigger_cooldown_ms,
-                },
-                latest_record: latest,
-            };
+            let snap = engine.bridge_telemetry().snapshot();
+            let payload = build_status_response(&cfg, snap);
+            respond_json(request, 200, &payload, origin.as_deref());
+        }
+        (Method::Get, "/v1/events/wait") => {
+            engine.bridge_telemetry().record_heartbeat();
+            let since = parse_query_u64(query_str.as_deref(), "since").unwrap_or(0);
+            let client_session = parse_query_str(query_str.as_deref(), "session");
+            let timeout_ms = parse_query_u64(query_str.as_deref(), "timeout_ms")
+                .unwrap_or(20_000)
+                .clamp(500, 25_000);
+
+            let snap = engine.bridge_telemetry().wait_for_change(
+                since,
+                client_session.as_deref(),
+                Duration::from_millis(timeout_ms),
+                &stop_flag,
+            );
+            // 刷新心跳与最新配置后再返回，确保 Chrome 触发参数和在线状态实时保持最新
+            engine.bridge_telemetry().record_heartbeat();
+            let latest_cfg = engine.get_config();
+            let payload = build_status_response(&latest_cfg, snap);
             respond_json(request, 200, &payload, origin.as_deref());
         }
         (Method::Post, "/v1/chrome/heartbeat") => {
@@ -300,25 +435,29 @@ fn handle_http_request(
             };
 
             let source_label = build_chrome_source_label(body.page_title.as_deref(), body.page_url.as_deref(), "DOM");
+            engine.bridge_telemetry().publish_solving_started("dom");
             delegate.on_bridge_solving_started(source_label.clone(), "Chrome DOM 直取".to_string());
 
             let api_key = engine.runtime_api_key();
-            match engine.solve_question(SolveQuestionRequest {
-                raw_ocr_text: body.text,
-                source_app: Some(source_label),
-                api_key,
-                force_refresh: body.force_refresh,
-            }) {
+            match engine.solve_question_with_mode(
+                SolveQuestionRequest {
+                    raw_ocr_text: body.text,
+                    source_app: Some(source_label),
+                    api_key,
+                    force_refresh: body.force_refresh,
+                },
+                "dom",
+            ) {
                 Ok(record) => {
-                    if let Ok(mut guard) = engine.bridge_telemetry().latest_record.lock() {
-                        *guard = Some(record.clone());
-                    }
+                    let snap = engine.bridge_telemetry().snapshot();
                     delegate.on_bridge_record_solved(record.clone(), "Chrome DOM 直取".to_string());
                     respond_json(
                         request,
                         200,
                         &SolveSuccessResponse {
                             ok: true,
+                            session_id: snap.session_id,
+                            revision: snap.revision,
                             mode: "dom",
                             ocr_char_count: None,
                             record,
@@ -328,6 +467,7 @@ fn handle_http_request(
                 }
                 Err(err) => {
                     let msg = err.to_string();
+                    engine.bridge_telemetry().publish_error(&msg);
                     delegate.on_bridge_error(msg.clone());
                     respond_json(
                         request,
@@ -354,6 +494,7 @@ fn handle_http_request(
             let png_bytes = match decode_base64_image(&body.image_base64) {
                 Ok(bytes) => bytes,
                 Err(msg) => {
+                    engine.bridge_telemetry().publish_error(&msg);
                     delegate.on_bridge_error(msg.clone());
                     respond_json(request, 400, &ErrorResponse { ok: false, error: msg }, origin.as_deref());
                     return;
@@ -363,12 +504,14 @@ fn handle_http_request(
             let reason_tag = body.reason.as_deref().unwrap_or("OCR回退");
             let source_label = build_chrome_source_label(body.page_title.as_deref(), body.page_url.as_deref(), reason_tag);
             let mode_label = format!("Chrome 截图 OCR（{reason_tag}）");
+            engine.bridge_telemetry().publish_solving_started("ocr_fallback");
             delegate.on_bridge_solving_started(source_label.clone(), mode_label.clone());
 
             let ocr_text = match delegate.recognize_png_ocr(png_bytes) {
                 Ok(text) => text,
                 Err(err) => {
                     let msg = err.to_string();
+                    engine.bridge_telemetry().publish_error(&msg);
                     delegate.on_bridge_error(msg.clone());
                     respond_json(request, 500, &ErrorResponse { ok: false, error: msg }, origin.as_deref());
                     return;
@@ -377,22 +520,25 @@ fn handle_http_request(
 
             let ocr_len = ocr_text.chars().count();
             let api_key = engine.runtime_api_key();
-            match engine.solve_question(SolveQuestionRequest {
-                raw_ocr_text: ocr_text,
-                source_app: Some(source_label),
-                api_key,
-                force_refresh: body.force_refresh,
-            }) {
+            match engine.solve_question_with_mode(
+                SolveQuestionRequest {
+                    raw_ocr_text: ocr_text,
+                    source_app: Some(source_label),
+                    api_key,
+                    force_refresh: body.force_refresh,
+                },
+                "ocr_fallback",
+            ) {
                 Ok(record) => {
-                    if let Ok(mut guard) = engine.bridge_telemetry().latest_record.lock() {
-                        *guard = Some(record.clone());
-                    }
+                    let snap = engine.bridge_telemetry().snapshot();
                     delegate.on_bridge_record_solved(record.clone(), mode_label);
                     respond_json(
                         request,
                         200,
                         &SolveSuccessResponse {
                             ok: true,
+                            session_id: snap.session_id,
+                            revision: snap.revision,
                             mode: "ocr_fallback",
                             ocr_char_count: Some(ocr_len),
                             record,
@@ -402,6 +548,7 @@ fn handle_http_request(
                 }
                 Err(err) => {
                     let msg = err.to_string();
+                    engine.bridge_telemetry().publish_error(&msg);
                     delegate.on_bridge_error(msg.clone());
                     respond_json(request, 500, &ErrorResponse { ok: false, error: msg }, origin.as_deref());
                 }
@@ -419,6 +566,42 @@ fn handle_http_request(
             );
         }
     }
+}
+
+fn build_status_response(cfg: &crate::models::AppConfig, snap: BridgeSnapshot) -> StatusResponse {
+    StatusResponse {
+        ok: true,
+        session_id: snap.session_id,
+        revision: snap.revision,
+        is_solving: snap.is_solving,
+        latest_mode: snap.latest_mode,
+        last_error: snap.last_error,
+        trigger: TriggerSyncPayload {
+            enabled: cfg.trigger_enabled,
+            button: cfg.trigger_button.clone(),
+            clicks: cfg.trigger_clicks,
+            max_distance_px: cfg.trigger_max_distance_px,
+            max_interval_ms: cfg.trigger_max_interval_ms,
+            cooldown_ms: cfg.trigger_cooldown_ms,
+        },
+        latest_record: snap.latest_record,
+    }
+}
+
+fn parse_query_str(query: Option<&str>, key: &str) -> Option<String> {
+    let q = query?;
+    for pair in q.split('&') {
+        if let Some((k, v)) = pair.split_once('=') {
+            if k == key {
+                return Some(v.to_string());
+            }
+        }
+    }
+    None
+}
+
+fn parse_query_u64(query: Option<&str>, key: &str) -> Option<u64> {
+    parse_query_str(query, key)?.parse::<u64>().ok()
 }
 
 fn build_chrome_source_label(title: Option<&str>, url: Option<&str>, tag: &str) -> String {

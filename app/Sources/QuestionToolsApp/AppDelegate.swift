@@ -13,8 +13,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         item.menu = statusMenu
         self.statusItem = item
 
+        AppState.shared.startServicesIfNeeded()
         AppState.shared.attachStatusItem(item)
         AppState.shared.permissions.startAutoRefresh()
+
+        DispatchQueue.main.async { [weak self] in
+            self?.bringMainWindowToFront(switchTab: nil)
+        }
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -26,7 +31,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        openMainWindow(tab: .history)
+        bringMainWindowToFront(switchTab: nil)
         return true
     }
 
@@ -81,20 +86,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(quitItem)
     }
 
-    private func openMainWindow(tab: AppTab) {
-        AppState.shared.selectedTab = tab
+    private func bringMainWindowToFront(switchTab: AppTab?) {
+        if let switchTab {
+            AppState.shared.selectedTab = switchTab
+        }
         NSApp.activate(ignoringOtherApps: true)
-        for window in NSApp.windows where !(window is NSPanel) {
-            window.makeKeyAndOrderFront(nil)
+        let primaryWindows = NSApp.windows.filter { window in
+            !(window is NSPanel)
+                && window.level == .normal
+                && window.canBecomeKey
+                && window.className != "NSStatusBarWindow"
+        }
+        if let target = primaryWindows.first(where: { $0.isVisible }) ?? primaryWindows.first {
+            target.makeKeyAndOrderFront(nil)
         }
     }
 
     @objc private func openHistory() {
-        openMainWindow(tab: .history)
+        bringMainWindowToFront(switchTab: .history)
     }
 
     @objc private func openSettings() {
-        openMainWindow(tab: .settings)
+        bringMainWindowToFront(switchTab: .settings)
     }
 
     @objc private func triggerManualSolve() {

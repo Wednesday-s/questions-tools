@@ -1,0 +1,102 @@
+# QuestionTools
+
+一款面向 macOS（Apple Silicon / macOS 14+）的**非侵入式学习辅助工具**，采用 **Rust 核心 + SwiftUI 原生界面 + UniFFI 桥接 + Chrome Manifest V3 插件** 架构。
+
+支持在任意学习窗口（浏览器、PDF、电子书、题库软件等）通过**同位置连续点击**静默识别纯文字题目（单选、多选、判断、简答），调用用户自定义配置的 OpenAI 兼容模型（如 DeepSeek、OpenAI、Ollama 等）生成极简参考结论与完整解析，并将结论静默重绘到 **Dock 图标**、**顶部菜单栏** 以及 **Chrome 网页右键菜单**，最大程度不打断学习节奏。
+
+---
+
+## 核心特性
+
+* **极简无打断触发**：默认「鼠标左键在同一位置连点 3 次」触发（可在设置页自定义按键、连点次数、容差半径、时间窗口与冷却时间，随时一键暂停/恢复）。
+* **双端智能采集与防冲突协同**：
+  * **Chrome 浏览器内**：优先直接提取网页 DOM 题目文本（极速免 OCR 误差）；遇到 PDF、Canvas、图片题或 DOM 稀疏页面自动回退截屏交给本地 Apple Vision OCR。
+  * **其他桌面应用**：通过 `ScreenCaptureKit` 无闪烁截取当前活跃窗口（支持切换全屏 / 自定义框选区域），结合 macOS 原生 **Apple Vision** 离线中英文 OCR 与自然阅读顺序重组。
+  * **防重复请求**：Chrome 在前台且插件在线时自动由插件接管，非浏览器窗口或受限页面由 macOS 客户端无缝兜底。
+* **多通道静默展示**：
+  * **Dock 图标动态重绘**：直接重绘整个 Dock 图标显示大号高对比度结论（单选 `A`、多选 `ABD`、判断 `✓`/`✗`、简答题 `简` 或核心词）与识别状态，不弹窗、不抢焦点。
+  * **顶部菜单栏同步**：Dock 自动隐藏时依然清晰可见，简答题同步展示简短要点，下拉可快速查看解析摘要、强制重算或暂停监听。
+  * **Chrome 网页右键菜单实时同步**：通过本地长轮询（`GET /v1/events/wait`）毫秒级同步扩展图标角标与网页右键菜单；识别完成后右击网页即可直接查看参考答案、完整题目与解析摘要，支持一键复制或跳过缓存重算。
+* **灵活 AI 接入与本地缓存**：
+  * 兼容 OpenAI Chat Completions 协议，内置 DeepSeek Chat / DeepSeek R1 / OpenAI / Ollama 快捷预设，支持自定义 Base URL、模型、Prompt 与连通性延迟测试。
+  * 忽略标点与空白抖动的 SHA-256 同题去重缓存，同题秒出结果不重复消耗 Token。
+  * 本地 SQLite 持久化历史记录与错题收藏库，支持关键词搜索、收藏筛选、单条删除与保留收藏清空。
+* **隐私与安全**：
+  * API Key 仅加密存储在 **macOS Keychain** 中，绝不明文落盘。
+  * 本地 Chrome 桥接服务严格绑定 `127.0.0.1` 并强制校验自动生成的本地 Token（`X-QT-Token`）。
+
+---
+
+## 技术架构
+
+```text
+question-tools/
+├── core/                         # Rust Workspace（核心业务逻辑 + UniFFI 绑定生成）
+│   ├── question-tools-core/      # 配置管理、OCR 清洗与哈希去重、OpenAI 兼容客户端、SQLite 历史库、本地 HTTP 桥接服务
+│   └── uniffi-bindgen/           # 内建 UniFFI Swift 绑定生成工具
+├── app/                          # SwiftPM / SwiftUI macOS 原生应用
+│   ├── Sources/QuestionToolsApp/ # ScreenCaptureKit、Apple Vision OCR、全局连点监听、Dock/MenuBar 渲染、Keychain、设置与历史界面
+│   ├── Sources/QuestionToolsKit/ # 可单测纯 Swift 模块（连点状态机、OCR 排版整理）
+│   └── Tests/                    # Swift ↔ Rust UniFFI 与核心逻辑集成测试
+├── extension/                    # Chrome Manifest V3 协同插件（零构建依赖，直接加载）
+├── scripts/                      # Rust 构建、.app 打包与 Release .dmg 镜像生成脚本
+├── AGENTS.md                     # 项目长期记忆与开发规范
+└── DEVELOPMENT_PLAN.md           # 开发计划表与迭代回填日志
+```
+
+---
+
+## 快速开始
+
+### 1. 环境要求（从源码构建）
+* macOS 14.0+（已在 macOS 15.7.3 `arm64` 验证）
+* Xcode / Swift 5.10+
+* Rust toolchain（`rustc` / `cargo`）
+
+### 2. 一键构建与运行
+
+```bash
+# 1) 构建本地 Debug 版 macOS 应用（产物：build/QuestionTools.app）
+./scripts/build-app.sh debug
+
+# 启动应用
+open build/QuestionTools.app
+
+# 2) 构建 Release 版安装包（内置 App 图标与 Chrome 插件，产物：build/QuestionTools-0.1.0-arm64.dmg）
+./scripts/build-dmg.sh 0.1.0
+```
+
+### 3. 运行测试
+
+```bash
+# Rust 核心单元测试（配置、去重缓存、Mock OpenAI 客户端、SQLite、本地 HTTP 桥接与实时长轮询）
+cd core && cargo test
+
+# Swift 单元测试（UniFFI 跨语言调用、连点状态机、OCR 阅读顺序排版）
+cd app && swift test
+```
+
+---
+
+## 安装与配置指南
+
+### macOS 客户端首次配置
+1. 如通过 `.dmg` 拷贝到另一台未公证的 Mac 首次打开遇到 Gatekeeper 拦截，可在「系统设置 → 隐私与安全性」点击「仍要打开」，或在终端执行一次：
+   ```bash
+   xattr -dr com.apple.quarantine /Applications/QuestionTools.app
+   ```
+2. 打开应用进入「**配置与权限**」：
+   * 授予 **辅助功能（Accessibility）** 与 **屏幕录制（Screen Recording）** 权限；
+   * 填写 AI 模型的 Base URL、模型名称与 API Key（例如 DeepSeek：`https://api.deepseek.com` / `deepseek-chat`），点击「**测试连通性**」并「**保存配置**」。
+
+### Chrome 浏览器插件安装
+1. 在 macOS 应用「**配置与权限 → Chrome 浏览器插件协同**」点击「**导出并打开 Chrome 插件目录**」（或直接使用仓库中的 `extension/` 目录）。
+2. 在 Chrome 打开 `chrome://extensions/`，开启右上角「**开发者模式**」。
+3. 点击「**加载已解压的扩展程序**」，选择插件目录。
+4. 点击 macOS 应用设置页的「**复制 Token**」，打开 Chrome 工具栏插件弹窗粘贴 Token 并点击「**保存并连接**」即可完成配对。
+
+---
+
+## License
+
+MIT

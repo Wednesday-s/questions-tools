@@ -264,7 +264,14 @@
   document.addEventListener(
     "mousedown",
     (event) => {
-      if (!settings.enabled || !settings.trigger || !settings.trigger.enabled) return;
+      if (!settings.enabled) return;
+
+      // 右击前顺手唤醒一下后台同步（防止 MV3 Service Worker 休眠导致状态滞后）
+      if (event.button === 2) {
+        pingHeartbeat();
+      }
+
+      if (!settings.trigger || !settings.trigger.enabled) return;
       const btn = mapMouseButton(event.button);
       if (btn !== settings.trigger.button) return;
 

@@ -33,6 +33,54 @@ impl QuestionEngine {
     pub(crate) fn bridge_telemetry(&self) -> &BridgeTelemetry {
         &self.bridge_telemetry
     }
+
+    pub(crate) fn solve_question_with_mode(
+        &self,
+        request: SolveQuestionRequest,
+        mode: &str,
+    ) -> Result<QuestionRecord, CoreError> {
+        let cleaned = clean_ocr_text(&request.raw_ocr_text);
+        if cleaned.is_empty() {
+            return Err(CoreError::InvalidInput {
+                message: "识别到的题目文本为空".to_string(),
+            });
+        }
+
+        let question_hash = compute_question_hash(&cleaned);
+        let cfg = self.get_config();
+
+        if cfg.enable_cache && !request.force_refresh {
+            let guard = self.storage.lock().map_err(|_| CoreError::Storage {
+                message: "数据库锁异常".to_string(),
+            })?;
+            if let Some(mut cached) = guard.find_cached_by_hash(&question_hash)? {
+                cached.recognized_question = cleaned;
+                self.bridge_telemetry
+                    .publish_record_solved(cached.clone(), mode);
+                return Ok(cached);
+            }
+        }
+
+        let parsed = solve_with_openai_compatible(&cfg.ai, &request.api_key, &cleaned)?;
+
+        let guard = self.storage.lock().map_err(|_| CoreError::Storage {
+            message: "数据库锁异常".to_string(),
+        })?;
+        let record = guard.insert(NewQuestionRecord {
+            question_hash: &question_hash,
+            question_type: parsed.question_type,
+            recognized_question: &cleaned,
+            extracted_question: &parsed.extracted_question,
+            dock_label: &parsed.dock_label,
+            menu_bar_label: &parsed.menu_bar_label,
+            explanation: &parsed.explanation,
+            model_used: cfg.ai.model.trim(),
+            source_app: request.source_app.as_deref(),
+        })?;
+        self.bridge_telemetry
+            .publish_record_solved(record.clone(), mode);
+        Ok(record)
+    }
 }
 
 #[uniffi::export]
@@ -157,50 +205,16 @@ impl QuestionEngine {
         self.bridge_telemetry.has_recent_trigger(window_ms)
     }
 
+    pub fn notify_solving_started(&self, mode: String) {
+        self.bridge_telemetry.publish_solving_started(&mode);
+    }
+
+    pub fn notify_solving_error(&self, message: String) {
+        self.bridge_telemetry.publish_error(&message);
+    }
+
     pub fn solve_question(&self, request: SolveQuestionRequest) -> Result<QuestionRecord, CoreError> {
-        let cleaned = clean_ocr_text(&request.raw_ocr_text);
-        if cleaned.is_empty() {
-            return Err(CoreError::InvalidInput {
-                message: "识别到的题目文本为空".to_string(),
-            });
-        }
-
-        let question_hash = compute_question_hash(&cleaned);
-        let cfg = self.get_config();
-
-        if cfg.enable_cache && !request.force_refresh {
-            let guard = self.storage.lock().map_err(|_| CoreError::Storage {
-                message: "数据库锁异常".to_string(),
-            })?;
-            if let Some(mut cached) = guard.find_cached_by_hash(&question_hash)? {
-                cached.recognized_question = cleaned;
-                if let Ok(mut latest) = self.bridge_telemetry.latest_record.lock() {
-                    *latest = Some(cached.clone());
-                }
-                return Ok(cached);
-            }
-        }
-
-        let parsed = solve_with_openai_compatible(&cfg.ai, &request.api_key, &cleaned)?;
-
-        let guard = self.storage.lock().map_err(|_| CoreError::Storage {
-            message: "数据库锁异常".to_string(),
-        })?;
-        let record = guard.insert(NewQuestionRecord {
-            question_hash: &question_hash,
-            question_type: parsed.question_type,
-            recognized_question: &cleaned,
-            extracted_question: &parsed.extracted_question,
-            dock_label: &parsed.dock_label,
-            menu_bar_label: &parsed.menu_bar_label,
-            explanation: &parsed.explanation,
-            model_used: cfg.ai.model.trim(),
-            source_app: request.source_app.as_deref(),
-        })?;
-        if let Ok(mut latest) = self.bridge_telemetry.latest_record.lock() {
-            *latest = Some(record.clone());
-        }
-        Ok(record)
+        self.solve_question_with_mode(request, "macos_sync")
     }
 
     pub fn test_ai_connection(

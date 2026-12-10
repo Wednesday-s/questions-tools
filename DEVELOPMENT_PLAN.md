@@ -8,11 +8,11 @@
 
 | 字段 | 当前值 |
 | :--- | :--- |
-| **当前阶段** | 全部开发与 Release `.dmg` 打包完成（可分发安装至其他 M 系列 Mac） |
+| **当前阶段** | 全部开发、稳定性修复（窗口激活 + Chrome 实时长轮询同步）与 Release `.dmg` 打包完成 |
 | **进行中任务** | 无 |
-| **已完成进度** | 23 / 23 有效任务全部完成（含 `T2.6` 内置 Chrome 扩展的 Release `.dmg` 安装包） |
+| **已完成进度** | 24 / 24 有效任务全部完成 |
 | **当前阻塞/待确认** | 无 |
-| **最后更新时间** | 2026-12-10 11:12 |
+| **最后更新时间** | 2026-12-10 11:43 |
 
 ---
 
@@ -99,11 +99,28 @@
 | **T2.4** | `[x]` | Full Stack | 双端防冲突协同（Chrome 活跃时插件优先处理，其他应用由 macOS 屏幕采集接管） | Chrome 内触发不会导致插件与系统截屏重复请求两次 AI | 2026-12-10 已完成（350ms Chrome 优先让位窗口 + 受限页自动兜底截屏） |
 | **T2.5** | `[x]` | Extension | 网页右键菜单（`contextMenus`）展示已识别题目与参考答案（仅在插件启用且识别完成后显示，一级菜单直接展示答案+题干预览，子菜单分行展示完整题目、答案与解析摘要，支持复制与重算） | 题目识别完成后在网页任意位置右击，菜单直接显示答案与题目，无弹窗打断 | 2026-12-10 已完成并验证（`manifest.json` + `background.js` + `content.js`） |
 | **T2.6** | `[x]` | Release | macOS `arm64` Release `.dmg` 安装包（内置 `AppIcon.icns`、`chrome-extension/` 资源、App 内一键导出并在 Finder 打开插件目录、`Applications` 软链与 `安装说明.txt`） | 产出可直接拷贝到另一台 M 系列 Mac 安装的 `.dmg` 镜像并挂载验包通过 | 2026-12-10 已完成（产出 `build/QuestionTools-0.1.0-arm64.dmg`，仅 3.7 MB，`codesign --verify` 严格校验通过） |
+| **T2.7** | `[x]` | Full Stack | 修复 Chrome 插件右键菜单与图标角标非实时同步 Bug（Rust 增加单调版本号 `revision` + `GET /v1/events/wait` 长轮询推送；macOS 端触发/完成/异常实时广播；Chrome 插件统一 `applyRealtimeState` 同步刷新角标与右键菜单） | 无论在 Chrome 还是 macOS 端触发（含命中缓存与强制重算），插件图标角标与网页右键菜单在 50ms 内实时同步更新 | 2026-12-10 已修复并验证（Rust 7/7、Swift 9/9、Chrome 同步单测通过，已重打 Release `.dmg`） |
 
 ---
 
 ## 四、进度与上下文回填日志（Progress Log）
 
+* **2026-12-10 11:43**
+  * **修复 `T2.7`（Chrome 浏览器插件右键菜单与图标角标非实时同步 Bug）**：
+    * 根因定位：1）MV3 `chrome.alarms` 最小轮询间隔被 Chrome 限制在 30–60s，macOS 端识别或缓存命中后插件需等下次闹钟才拉取；2）`syncStatusAndHeartbeat` 同步到新结果时只刷新了右键菜单，漏调 `setActionBadge` 更新图标角标；3）同题命中缓存复用相同 `record.id`，仅比对 `id` 会漏刷新；4）识别中未清空旧右键菜单，易看到上一题旧答案。
+    * 修复方案：
+      * Rust [local_bridge.rs](./core/question-tools-core/src/local_bridge.rs) 与 [engine.rs](./core/question-tools-core/src/engine.rs) 引入单调递增版本号 `revision` + `Condvar` 实时通知，新增 `GET /v1/events/wait?since=<rev>&timeout_ms=22000` 长轮询推送接口与 `notify_solving_started` / `notify_solving_error`；无论 Chrome 还是 macOS 端触发（含缓存命中）均毫秒级唤醒推送。
+      * Swift [AppState.swift](./app/Sources/QuestionToolsApp/AppState.swift) 在 macOS 端开始识别和发生异常时同步广播事件。
+      * Chrome 插件 [background.js](./extension/background.js) 维护持久化长轮询循环，统一经由 `applyRealtimeState` 同时更新图标角标（`…` / `A` / `ABD` / `✓` / `简` / `!` + 白色前景）与网页右键菜单（识别中即时显示「正在识别当前题目…」，出结果立刻切换最新答案与题目）；[content.js](./extension/content.js) 在右击前顺手唤醒后台防休眠。
+    * 验证：Chrome 实时状态同步单测、`cargo test`（含 `/v1/events/wait` 毫秒级唤醒测试）、`swift test` 全部通过，并重新打包产出最新 Release `.dmg`。
+* **2026-12-10 11:33**
+  * **排查并修复 Release `.app` 打开后窗口无法点击/看似卡住的问题**：
+    * 通过 `sample` 与系统日志（`/usr/bin/log`）定位到 4 处根因：
+      1. `AppDelegate.openMainWindow` 遍历 `NSApp.windows` 时误对 `NSStatusBarWindow` 调用 `makeKeyAndOrderFront`，触发 `Warning: -[NSWindow makeKeyWindow] called on <NSStatusBarWindow>` 导致主窗口失焦，且点击 Dock 会强制切回历史页；现改为仅过滤 `level == .normal && canBecomeKey` 的主窗口并在启动时主动激活。
+      2. `@main QuestionToolsApp` 根节点挂载了 `@ObservedObject` + `.windowResizability(.contentMinSize)`，叠加 `PermissionsManager`（每 2s）与 `AppState`（每 5s）无条件写入 `@Published`，导致 SwiftUI 持续重算窗口约束与吞点击；现改为移除 `App` 根观察与 `.contentMinSize`，仅在状态真正变化时更新 `@Published`，并在两项权限都授完后自动停止轮询。
+      3. `KeychainStore.loadApiKey` / `saveApiKey` 原在启动阶段和每次改配置时同步运行在主线程，重签名后易触发系统 Keychain 授权阻塞（日志出现 `AppleEvent activation suspension timed out`）；现改为全部延后到 `applicationDidFinishLaunching` 之后异步后台读写，且仅在 API Key 实际变更时写 Keychain。
+      4. 移除 `MouseTriggerMonitor` 不必要的 `localMonitor`，避免监听或接触本应用窗口内部任何鼠标事件。
+    * 已重新构建 Release `.dmg`（`build/QuestionTools-0.1.0-arm64.dmg`）并运行单元测试验证。
 * **2026-12-10 11:12**
   * **完成 `T2.6`（macOS Apple Silicon Release `.dmg` 安装包 + 内置 Chrome 拓展）**：
     * [AppState.swift](./app/Sources/QuestionToolsApp/AppState.swift) 与 [SettingsView.swift](./app/Sources/QuestionToolsApp/SettingsView.swift) 新增「导出并打开 Chrome 插件目录」按钮，可将 `.app/Contents/Resources/chrome-extension/` 一键同步导出至 `~/Library/Application Support/QuestionTools/chrome-extension/` 并在 Finder 定位（同时复制路径），解决 Chrome 文件选择器无法直接进入 `.app` 内部的问题。

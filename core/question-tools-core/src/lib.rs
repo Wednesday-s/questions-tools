@@ -374,6 +374,30 @@ mod tests {
 
         assert_eq!(*solved_labels.lock().unwrap(), vec!["C".to_string(), "✗".to_string()]);
 
+        // 6. 验证 /v1/events/wait 长轮询在状态变化时毫秒级立即唤醒（而非等超时）
+        let current_rev = ocr_resp["revision"].as_u64().unwrap();
+        let wait_url = format!("{base}/v1/events/wait?since={current_rev}&timeout_ms=5000");
+        let token_clone = status.token.clone();
+        let waiter = thread::spawn(move || {
+            let started = std::time::Instant::now();
+            let resp: serde_json::Value = reqwest::blocking::Client::new()
+                .get(wait_url)
+                .header("X-QT-Token", token_clone)
+                .send()
+                .unwrap()
+                .json()
+                .unwrap();
+            (started.elapsed(), resp)
+        });
+
+        thread::sleep(std::time::Duration::from_millis(60));
+        engine.notify_solving_started("macos_sync".to_string());
+
+        let (elapsed, event_resp) = waiter.join().unwrap();
+        assert!(elapsed.as_millis() < 2000, "long-poll should wake immediately, took {:?}", elapsed);
+        assert_eq!(event_resp["is_solving"], true);
+        assert!(event_resp["revision"].as_u64().unwrap() > current_rev);
+
         engine.stop_local_bridge();
         ai_server.join().unwrap();
     }

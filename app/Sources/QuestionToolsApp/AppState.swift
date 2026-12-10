@@ -102,6 +102,8 @@ final class AppState: ObservableObject {
     private var statusItem: NSStatusItem?
     private var bridgeStatusTimer: Timer?
     private var isBootstrapping: Bool = true
+    private var hasStartedServices: Bool = false
+    private var lastSavedApiKey: String = ""
 
     private init() {
         self.health = coreHealthCheck()
@@ -113,12 +115,34 @@ final class AppState: ObservableObject {
             self.lastErrorMessage = "初始化 Rust 核心引擎失败：\(error.localizedDescription)"
         }
 
-        loadPersistedState()
+        loadPersistedConfigOnly()
         isBootstrapping = false
+        reloadHistory()
+    }
+
+    /// 延后到 `applicationDidFinishLaunching` 之后启动事件监听、本地桥接与异步 Keychain 读取，
+    /// 避免启动阶段阻塞主线程或弹出 Keychain 授权框导致界面看似卡死。
+    func startServicesIfNeeded() {
+        guard !hasStartedServices else { return }
+        hasStartedServices = true
+
         startTriggerMonitoring()
         syncBridgeLifecycle()
         startBridgeStatusRefreshTimer()
-        reloadHistory()
+        loadApiKeyAsync()
+    }
+
+    private func loadApiKeyAsync() {
+        Task {
+            let loadedKey = await Task.detached(priority: .userInitiated) {
+                KeychainStore.loadApiKey()
+            }.value
+            if !loadedKey.isEmpty && self.apiKey.isEmpty {
+                self.lastSavedApiKey = loadedKey
+                self.apiKey = loadedKey
+                self.engine?.setRuntimeApiKey(apiKey: loadedKey)
+            }
+        }
     }
 
     func attachStatusItem(_ item: NSStatusItem) {
@@ -155,8 +179,15 @@ final class AppState: ObservableObject {
 
     func persistConfig(showToast: Bool = true, restartBridge: Bool = false) {
         guard !isBootstrapping else { return }
-        _ = KeychainStore.saveApiKey(apiKey)
-        engine?.setRuntimeApiKey(apiKey: apiKey)
+        let trimmedKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        engine?.setRuntimeApiKey(apiKey: trimmedKey)
+        if trimmedKey != lastSavedApiKey {
+            lastSavedApiKey = trimmedKey
+            let keyToSave = trimmedKey
+            Task.detached(priority: .utility) {
+                _ = KeychainStore.saveApiKey(keyToSave)
+            }
+        }
         triggerMonitor.config = triggerConfig
 
         guard let engine else { return }
@@ -468,10 +499,18 @@ final class AppState: ObservableObject {
     }
 
     private func applyBridgeStatus(_ status: BridgeStatus) {
-        bridgeRunning = status.running
-        localBridgePort = status.port
-        localBridgeToken = status.token
-        chromeConnected = status.chromeConnected
+        if bridgeRunning != status.running {
+            bridgeRunning = status.running
+        }
+        if localBridgePort != status.port {
+            localBridgePort = status.port
+        }
+        if localBridgeToken != status.token {
+            localBridgeToken = status.token
+        }
+        if chromeConnected != status.chromeConnected {
+            chromeConnected = status.chromeConnected
+        }
     }
 
     private func startBridgeStatusRefreshTimer() {
@@ -491,11 +530,8 @@ final class AppState: ObservableObject {
         )
     }
 
-    private func loadPersistedState() {
-        apiKey = KeychainStore.loadApiKey()
+    private func loadPersistedConfigOnly() {
         guard let engine else { return }
-        engine.setRuntimeApiKey(apiKey: apiKey)
-
         let cfg = engine.getConfig()
         aiConfig = cfg.ai
         triggerConfig = TriggerConfig(
@@ -566,6 +602,7 @@ final class AppState: ObservableObject {
         lastErrorMessage = nil
         lastTriggerSummary = "\(triggerLabel) (\(Self.timeFormatter.string(from: Date())))"
         lastSourceApp = triggerContext?.frontmostAppName
+        engine?.notifySolvingStarted(mode: "macos_sync")
         applyDisplay(style: .loading, menuBarText: "QT · 识别中…")
 
         do {
@@ -581,7 +618,9 @@ final class AppState: ObservableObject {
 
             if ocr.cleanedText.isEmpty {
                 isRecognizing = false
-                lastErrorMessage = "当前画面未识别出有效文字，请确认窗口内容清晰或重新框选区域。"
+                let msg = "当前画面未识别出有效文字，请确认窗口内容清晰或重新框选区域。"
+                lastErrorMessage = msg
+                engine?.notifySolvingError(message: msg)
                 applyDisplay(style: .error("空"), menuBarText: "QT · 未识出文字")
                 return
             }
@@ -595,6 +634,7 @@ final class AppState: ObservableObject {
         } catch {
             isRecognizing = false
             lastErrorMessage = error.localizedDescription
+            engine?.notifySolvingError(message: error.localizedDescription)
             applyDisplay(style: .error("!"), menuBarText: "QT · 截屏失败")
         }
     }
@@ -612,13 +652,16 @@ final class AppState: ObservableObject {
 
         let trimmedKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmedKey.isEmpty {
-            lastErrorMessage = "OCR 已完成，但尚未填写 AI API Key。请前往「配置与权限」填写 DeepSeek/OpenAI Key。"
+            let msg = "OCR 已完成，但尚未填写 AI API Key。请前往「配置与权限」填写 DeepSeek/OpenAI Key。"
+            lastErrorMessage = msg
+            engine.notifySolvingError(message: msg)
             applyDisplay(style: .error("KEY"), menuBarText: "QT · 请配 API Key")
             return
         }
 
         isRecognizing = true
         lastErrorMessage = nil
+        engine.notifySolvingStarted(mode: "macos_sync")
         applyDisplay(style: .loading, menuBarText: "QT · AI 解析中…")
 
         let request = SolveQuestionRequest(
@@ -641,6 +684,7 @@ final class AppState: ObservableObject {
         } catch {
             isRecognizing = false
             lastErrorMessage = error.localizedDescription
+            engine.notifySolvingError(message: error.localizedDescription)
             applyDisplay(style: .error("!"), menuBarText: "QT · AI 失败")
         }
     }

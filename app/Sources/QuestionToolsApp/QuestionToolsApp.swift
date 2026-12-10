@@ -3,14 +3,13 @@ import SwiftUI
 @main
 struct QuestionToolsApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
-    @ObservedObject private var state = AppState.shared
 
     var body: some Scene {
         WindowGroup("QuestionTools") {
-            MainWindowView(state: state, permissions: state.permissions)
+            MainWindowView(state: AppState.shared, permissions: AppState.shared.permissions)
                 .frame(minWidth: 780, minHeight: 560)
         }
-        .windowResizability(.contentMinSize)
+        .defaultSize(width: 920, height: 640)
     }
 }
 

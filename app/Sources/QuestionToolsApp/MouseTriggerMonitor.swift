@@ -13,7 +13,6 @@ struct TriggerEventContext: Sendable {
 @MainActor
 final class MouseTriggerMonitor {
     private var globalMonitor: Any?
-    private var localMonitor: Any?
     private var detector: MultiClickDetector
     private var onTrigger: ((TriggerEventContext) -> Void)?
 
@@ -35,17 +34,11 @@ final class MouseTriggerMonitor {
 
         let mask: NSEvent.EventTypeMask = [.leftMouseDown, .rightMouseDown, .otherMouseDown]
 
+        // 仅监听其他应用的全局鼠标点击，绝不拦截 QuestionTools 自身窗口内的任何点击事件
         globalMonitor = NSEvent.addGlobalMonitorForEvents(matching: mask) { [weak self] event in
             Task { @MainActor [weak self] in
-                self?.handleEvent(event, isLocal: false)
+                self?.handleEvent(event)
             }
-        }
-
-        localMonitor = NSEvent.addLocalMonitorForEvents(matching: mask) { [weak self] event in
-            Task { @MainActor [weak self] in
-                self?.handleEvent(event, isLocal: true)
-            }
-            return event
         }
     }
 
@@ -54,18 +47,10 @@ final class MouseTriggerMonitor {
             NSEvent.removeMonitor(globalMonitor)
             self.globalMonitor = nil
         }
-        if let localMonitor {
-            NSEvent.removeMonitor(localMonitor)
-            self.localMonitor = nil
-        }
         detector.reset()
     }
 
-    private func handleEvent(_ event: NSEvent, isLocal: Bool) {
-        if isLocal && config.ignoreOwnApp {
-            return
-        }
-
+    private func handleEvent(_ event: NSEvent) {
         guard let button = mapMouseButton(event.type) else { return }
 
         let frontApp = NSWorkspace.shared.frontmostApplication

@@ -20,14 +20,27 @@ final class PermissionsManager: ObservableObject {
     }
 
     func refresh() {
-        hasAccessibilityPermission = AXIsProcessTrusted()
-        hasScreenRecordingPermission = CGPreflightScreenCaptureAccess()
+        let accessibility = AXIsProcessTrusted()
+        let screenRecording = CGPreflightScreenCaptureAccess()
+
+        if hasAccessibilityPermission != accessibility {
+            hasAccessibilityPermission = accessibility
+        }
+        if hasScreenRecordingPermission != screenRecording {
+            hasScreenRecordingPermission = screenRecording
+        }
+
+        // 两项权限均已授完后自动停止后台轮询，仅在应用切回前台时复查，避免无意义 TCC IPC 与 UI 重绘
+        if accessibility && screenRecording {
+            stopAutoRefresh()
+        }
     }
 
     func startAutoRefresh() {
-        stopAutoRefresh()
         refresh()
-        refreshTimer = Timer.scheduledTimer(withTimeInterval: 2.0, repeats: true) { [weak self] _ in
+        guard !allPermissionsGranted else { return }
+        stopAutoRefresh()
+        refreshTimer = Timer.scheduledTimer(withTimeInterval: 3.0, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
                 self?.refresh()
             }
@@ -43,13 +56,13 @@ final class PermissionsManager: ObservableObject {
         let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
         _ = AXIsProcessTrustedWithOptions(options)
         openAccessibilitySettings()
-        refresh()
+        startAutoRefresh()
     }
 
     func requestScreenRecordingPermission() {
         _ = CGRequestScreenCaptureAccess()
         openScreenRecordingSettings()
-        refresh()
+        startAutoRefresh()
     }
 
     func openAccessibilitySettings() {

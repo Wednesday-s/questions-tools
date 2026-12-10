@@ -1,4 +1,7 @@
 // QuestionTools Chrome Extension — Background Service Worker (Manifest V3)
+// 实时同步架构：
+// 1. 维护轻量长轮询 GET /v1/events/wait?since=<revision>，任何一端（Chrome 或 macOS）开始/完成识别时毫秒级唤醒
+// 2. 通过唯一的 applyRealtimeState() 同步更新「扩展图标角标」与「网页右键菜单」，彻底避免图标与右键菜单不同步
 
 const DEFAULT_SETTINGS = {
   enabled: true,
@@ -24,6 +27,11 @@ const QUESTION_TYPE_LABELS = {
 };
 
 let menuRebuildQueue = Promise.resolve();
+let eventLoopRunning = false;
+let eventLoopAbortController = null;
+let lastKnownSessionId = "";
+let lastKnownRevision = 0;
+let hasLiveStateUpdate = false;
 
 function escapeMenuTitle(text) {
   // Chrome contextMenus 会把 %s 替换为当前选中文本，必须将字面 % 转义为 %%
@@ -96,12 +104,39 @@ function createContextMenuItem(options) {
   });
 }
 
-function syncContextMenu(outcome, enabled) {
+async function setActionBadge(text, color) {
+  try {
+    await chrome.action.setBadgeText({ text: String(text || "").slice(0, 4) });
+    if (color) {
+      await chrome.action.setBadgeBackgroundColor({ color });
+    }
+    if (chrome.action.setBadgeTextColor) {
+      await chrome.action.setBadgeTextColor({ color: "#FFFFFF" });
+    }
+  } catch {
+    // ignore badge errors
+  }
+}
+
+function syncContextMenu(outcome, enabled, isSolving = false) {
   menuRebuildQueue = menuRebuildQueue
     .then(async () => {
       await removeAllContextMenus();
 
-      if (!enabled || !outcome || !outcome.ok || !outcome.record) {
+      if (!enabled) {
+        return;
+      }
+
+      if (isSolving) {
+        await createContextMenuItem({
+          id: "qt-loading",
+          title: "QuestionTools · 正在识别当前题目…",
+          contexts: ["all"]
+        });
+        return;
+      }
+
+      if (!outcome || !outcome.ok || !outcome.record) {
         return;
       }
 
@@ -205,10 +240,151 @@ function syncContextMenu(outcome, enabled) {
   return menuRebuildQueue;
 }
 
-async function restoreContextMenuFromStorage() {
+/// 统一刷新扩展图标角标与网页右键菜单，确保两者永远实时同步。
+async function applyRealtimeState({ enabled, isSolving = false, outcome = null, error = null }) {
+  if (!enabled) {
+    await setActionBadge("", null);
+    await syncContextMenu(null, false, false);
+    return;
+  }
+
+  if (isSolving) {
+    await setActionBadge("…", "#D97706");
+    await syncContextMenu(null, true, true);
+    return;
+  }
+
+  if (error) {
+    await setActionBadge("!", "#DC2626");
+    await syncContextMenu(null, true, false);
+    return;
+  }
+
+  if (outcome && outcome.ok && outcome.record) {
+    const record = outcome.record;
+    const isShort = record.question_type === "short_answer";
+    await setActionBadge(record.dock_label || "OK", isShort ? "#6D28D9" : "#15803D");
+    await syncContextMenu(outcome, true, false);
+    return;
+  }
+
+  await setActionBadge("", null);
+  await syncContextMenu(null, true, false);
+}
+
+async function applyBridgeStatusPayload(statusData, settings) {
+  if (!statusData || !statusData.ok) return;
+
+  if (statusData.trigger) {
+    await saveSettings({ trigger: statusData.trigger });
+  }
+
+  const incomingSession = String(statusData.session_id || "");
+  const rev = Number(statusData.revision) || 0;
+  const stored = await chrome.storage.local.get([
+    "qtLastSessionId",
+    "qtLastRevision",
+    "qtDismissedRevision",
+    "qtLastOutcome"
+  ]);
+
+  const knownSession = lastKnownSessionId || String(stored.qtLastSessionId || "");
+  const sessionChanged = Boolean(incomingSession && knownSession && incomingSession !== knownSession);
+  if (incomingSession) {
+    lastKnownSessionId = incomingSession;
+  }
+
+  const storedRev = sessionChanged ? 0 : Math.max(lastKnownRevision, Number(stored.qtLastRevision) || 0);
+
+  if (sessionChanged) {
+    lastKnownRevision = 0;
+    await chrome.storage.local.set({
+      qtLastSessionId: incomingSession,
+      qtLastRevision: 0,
+      qtDismissedRevision: null
+    });
+  } else if (incomingSession && !stored.qtLastSessionId) {
+    await chrome.storage.local.set({ qtLastSessionId: incomingSession });
+  }
+
+  if (rev > storedRev) {
+    hasLiveStateUpdate = true;
+    lastKnownRevision = rev;
+    await chrome.storage.local.set({
+      qtLastSessionId: incomingSession || knownSession,
+      qtLastRevision: rev
+    });
+
+    if (statusData.is_solving) {
+      await applyRealtimeState({ enabled: settings.enabled, isSolving: true });
+      return;
+    }
+
+    if (statusData.last_error) {
+      const errOutcome = { ok: false, error: statusData.last_error, revision: rev, timestamp: Date.now() };
+      await chrome.storage.local.set({ qtLastOutcome: errOutcome });
+      await applyRealtimeState({ enabled: settings.enabled, error: statusData.last_error });
+      return;
+    }
+
+    if (statusData.latest_record) {
+      const outcome = {
+        ok: true,
+        mode: statusData.latest_mode || "macos_sync",
+        ocrCharCount: null,
+        record: statusData.latest_record,
+        revision: rev,
+        timestamp: Date.now()
+      };
+      await chrome.storage.local.set({ qtLastOutcome: outcome, qtDismissedRevision: null });
+      await applyRealtimeState({ enabled: settings.enabled, outcome });
+      return;
+    }
+  } else if (rev > 0 && rev === storedRev && !statusData.is_solving && statusData.latest_record) {
+    const dismissedRev = Number(stored.qtDismissedRevision) || 0;
+    if (dismissedRev !== rev) {
+      hasLiveStateUpdate = true;
+      const outcome = stored.qtLastOutcome && stored.qtLastOutcome.record
+        ? stored.qtLastOutcome
+        : {
+            ok: true,
+            mode: statusData.latest_mode || "macos_sync",
+            record: statusData.latest_record,
+            revision: rev,
+            timestamp: Date.now()
+          };
+      await applyRealtimeState({ enabled: settings.enabled, outcome });
+    }
+  }
+}
+
+async function restoreStateFromStorage() {
   const settings = await getSettings();
-  const stored = await chrome.storage.local.get(["qtLastOutcome"]);
-  await syncContextMenu(stored.qtLastOutcome || null, settings.enabled);
+  const stored = await chrome.storage.local.get([
+    "qtLastOutcome",
+    "qtLastSessionId",
+    "qtLastRevision",
+    "qtDismissedRevision"
+  ]);
+  if (hasLiveStateUpdate) {
+    return;
+  }
+  if (stored.qtLastSessionId) {
+    lastKnownSessionId = String(stored.qtLastSessionId);
+  }
+  lastKnownRevision = Number(stored.qtLastRevision) || 0;
+
+  if (!settings.enabled) {
+    await applyRealtimeState({ enabled: false });
+    return;
+  }
+
+  const dismissedRev = Number(stored.qtDismissedRevision) || 0;
+  if (stored.qtLastOutcome && stored.qtLastOutcome.ok && stored.qtLastOutcome.record && dismissedRev !== lastKnownRevision) {
+    await applyRealtimeState({ enabled: true, outcome: stored.qtLastOutcome });
+  } else {
+    await applyRealtimeState({ enabled: true, outcome: null });
+  }
 }
 
 async function getSettings() {
@@ -262,11 +438,85 @@ async function bridgeFetch(settings, path, options = {}) {
   return { status: resp.status, ok: resp.ok, data: json };
 }
 
+function stopEventLongPoll() {
+  eventLoopRunning = false;
+  if (eventLoopAbortController) {
+    try {
+      eventLoopAbortController.abort();
+    } catch {
+      // ignore
+    }
+    eventLoopAbortController = null;
+  }
+}
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/// 实时长轮询循环：监听 Rust 本地桥接的 /v1/events/wait，任何端触发或出结果时毫秒级实时刷新角标与右键菜单。
+async function ensureEventLongPollRunning() {
+  if (eventLoopRunning) return;
+  eventLoopRunning = true;
+
+  let backoffMs = 1000;
+  try {
+    while (eventLoopRunning) {
+      const settings = await getSettings();
+      if (!settings.enabled || !settings.token.trim()) {
+        eventLoopRunning = false;
+        break;
+      }
+
+      const stored = await chrome.storage.local.get(["qtLastRevision", "qtLastSessionId"]);
+      const since = Math.max(lastKnownRevision, Number(stored.qtLastRevision) || 0);
+      const sessionParam = lastKnownSessionId || String(stored.qtLastSessionId || "");
+      lastKnownRevision = since;
+
+      const controller = new AbortController();
+      eventLoopAbortController = controller;
+
+      try {
+        const res = await bridgeFetch(
+          settings,
+          `/v1/events/wait?since=${since}&session=${encodeURIComponent(sessionParam)}&timeout_ms=22000`,
+          { method: "GET", signal: controller.signal }
+        );
+
+        if (!eventLoopRunning) break;
+
+        if (res.status === 401) {
+          await sleep(5000);
+          continue;
+        }
+
+        if (res.ok && res.data && res.data.ok) {
+          backoffMs = 1000;
+          await applyBridgeStatusPayload(res.data, settings);
+        } else {
+          await sleep(backoffMs);
+          backoffMs = Math.min(8000, backoffMs * 2);
+        }
+      } catch (err) {
+        if (!eventLoopRunning || (err && err.name === "AbortError")) {
+          break;
+        }
+        await sleep(backoffMs);
+        backoffMs = Math.min(8000, backoffMs * 2);
+      }
+    }
+  } finally {
+    eventLoopRunning = false;
+    eventLoopAbortController = null;
+  }
+}
+
 async function syncStatusAndHeartbeat(pageInfo = null) {
   const settings = await getSettings();
   if (!settings.enabled || !settings.token.trim()) {
+    stopEventLongPoll();
     if (!settings.enabled) {
-      await syncContextMenu(null, false);
+      await applyRealtimeState({ enabled: false });
     }
     return { connected: false, authValid: false, reason: "未配置本地 Token 或插件已暂停" };
   }
@@ -286,28 +536,8 @@ async function syncStatusAndHeartbeat(pageInfo = null) {
     }
 
     const status = await bridgeFetch(settings, "/v1/status", { method: "GET" });
-    if (status.ok && status.data && status.data.trigger) {
-      await saveSettings({ trigger: status.data.trigger });
-    }
-
-    // 若 macOS 端已有最新已识别记录且本地尚未缓存同一条，同步到右键菜单展示
-    const latestRecord = status.data ? status.data.latest_record : null;
-    if (latestRecord && latestRecord.id) {
-      const stored = await chrome.storage.local.get(["qtLastOutcome", "qtDismissedRecordId"]);
-      const currentRecord = stored.qtLastOutcome && stored.qtLastOutcome.record;
-      const isDismissed = stored.qtDismissedRecordId === latestRecord.id;
-      const isNewer = !currentRecord || currentRecord.id !== latestRecord.id;
-      if (isNewer && !isDismissed) {
-        const syncedOutcome = {
-          ok: true,
-          mode: "macos_sync",
-          ocrCharCount: null,
-          record: latestRecord,
-          timestamp: Date.now()
-        };
-        await chrome.storage.local.set({ qtLastOutcome: syncedOutcome });
-        await syncContextMenu(syncedOutcome, settings.enabled);
-      }
+    if (status.ok && status.data && status.data.ok) {
+      await applyBridgeStatusPayload(status.data, settings);
     }
 
     if (pageInfo) {
@@ -320,11 +550,14 @@ async function syncStatusAndHeartbeat(pageInfo = null) {
       });
     }
 
+    // 确认已连通后确保长轮询实时推送循环处于活跃状态
+    void ensureEventLongPollRunning();
+
     return {
       connected: true,
       authValid: true,
       version: health.data.version,
-      latestRecord
+      latestRecord: status.data ? status.data.latest_record : null
     };
   } catch {
     return {
@@ -332,17 +565,6 @@ async function syncStatusAndHeartbeat(pageInfo = null) {
       authValid: false,
       reason: "未检测到运行中的 QuestionTools macOS 客户端"
     };
-  }
-}
-
-async function setActionBadge(text, color) {
-  try {
-    await chrome.action.setBadgeText({ text: String(text || "").slice(0, 4) });
-    if (color) {
-      await chrome.action.setBadgeBackgroundColor({ color });
-    }
-  } catch {
-    // ignore badge errors
   }
 }
 
@@ -356,7 +578,9 @@ async function solveViaBridge({ mode, text, reason, pageTitle, pageUrl, tabWindo
     return { ok: false, error: "请先在插件弹窗中填入 QuestionTools 本地 Token" };
   }
 
-  await setActionBadge("…", "#D97706");
+  // 立即将图标与右键菜单切为「识别中」，防止显示上一题旧答案
+  hasLiveStateUpdate = true;
+  await applyRealtimeState({ enabled: true, isSolving: true });
 
   try {
     let result;
@@ -386,7 +610,6 @@ async function solveViaBridge({ mode, text, reason, pageTitle, pageUrl, tabWindo
 
     if (!result.ok || !result.data || !result.data.ok) {
       const errMsg = (result.data && result.data.error) || `HTTP ${result.status}`;
-      await setActionBadge("!", "#DC2626");
       await chrome.storage.local.set({
         qtLastOutcome: {
           ok: false,
@@ -394,27 +617,36 @@ async function solveViaBridge({ mode, text, reason, pageTitle, pageUrl, tabWindo
           timestamp: Date.now()
         }
       });
-      await syncContextMenu(null, settings.enabled);
+      await applyRealtimeState({ enabled: true, error: errMsg });
       return { ok: false, error: errMsg };
     }
 
     const record = result.data.record;
-    const isShort = record.question_type === "short_answer";
-    await setActionBadge(record.dock_label || "OK", isShort ? "#6D28D9" : "#15803D");
+    const rev = Number(result.data.revision) || (lastKnownRevision + 1);
+    const sid = String(result.data.session_id || lastKnownSessionId || "");
+    if (sid) lastKnownSessionId = sid;
+    lastKnownRevision = Math.max(lastKnownRevision, rev);
+    hasLiveStateUpdate = true;
 
     const outcome = {
       ok: true,
       mode: result.data.mode,
       ocrCharCount: result.data.ocr_char_count || null,
       record,
+      revision: lastKnownRevision,
       timestamp: Date.now()
     };
-    await chrome.storage.local.set({ qtLastOutcome: outcome, qtDismissedRecordId: null });
-    await syncContextMenu(outcome, settings.enabled);
+    await chrome.storage.local.set({
+      qtLastOutcome: outcome,
+      qtLastSessionId: sid,
+      qtLastRevision: lastKnownRevision,
+      qtDismissedRevision: null
+    });
+    await applyRealtimeState({ enabled: true, outcome });
+    void ensureEventLongPollRunning();
     return outcome;
   } catch (err) {
     const errMsg = err && err.message ? err.message : String(err);
-    await setActionBadge("!", "#DC2626");
     await chrome.storage.local.set({
       qtLastOutcome: {
         ok: false,
@@ -422,7 +654,7 @@ async function solveViaBridge({ mode, text, reason, pageTitle, pageUrl, tabWindo
         timestamp: Date.now()
       }
     });
-    await syncContextMenu(null, settings.enabled);
+    await applyRealtimeState({ enabled: true, error: errMsg });
     return { ok: false, error: errMsg };
   }
 }
@@ -499,12 +731,10 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   const id = String(info.menuItemId || "");
 
   if (id === "qt-clear-menu") {
-    const stored = await chrome.storage.local.get(["qtLastOutcome"]);
-    const dismissedId = stored.qtLastOutcome && stored.qtLastOutcome.record
-      ? stored.qtLastOutcome.record.id
-      : null;
-    await chrome.storage.local.set({ qtDismissedRecordId: dismissedId });
-    await syncContextMenu(null, false);
+    const stored = await chrome.storage.local.get(["qtLastRevision"]);
+    const dismissedRev = Math.max(lastKnownRevision, Number(stored.qtLastRevision) || 0);
+    await chrome.storage.local.set({ qtDismissedRevision: dismissedRev });
+    await syncContextMenu(null, false, false);
     return;
   }
 
@@ -527,14 +757,14 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
 });
 
 chrome.runtime.onInstalled.addListener(() => {
-  chrome.alarms.create("qt-heartbeat", { periodInMinutes: 0.4 });
-  restoreContextMenuFromStorage();
+  chrome.alarms.create("qt-heartbeat", { periodInMinutes: 0.5 });
+  restoreStateFromStorage();
   syncStatusAndHeartbeat();
 });
 
 chrome.runtime.onStartup.addListener(() => {
-  chrome.alarms.create("qt-heartbeat", { periodInMinutes: 0.4 });
-  restoreContextMenuFromStorage();
+  chrome.alarms.create("qt-heartbeat", { periodInMinutes: 0.5 });
+  restoreStateFromStorage();
   syncStatusAndHeartbeat();
 });
 
@@ -588,12 +818,13 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
 
   if (message.type === "POPUP_SAVE_SETTINGS") {
+    stopEventLongPoll();
     saveSettings(message.patch || {})
       .then(async (updated) => {
         if (!updated.enabled) {
-          await syncContextMenu(null, false);
+          await applyRealtimeState({ enabled: false });
         } else {
-          await restoreContextMenuFromStorage();
+          await restoreStateFromStorage();
         }
         const health = await syncStatusAndHeartbeat();
         sendResponse({ settings: updated, health });
@@ -607,4 +838,9 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
 
   return false;
+});
+
+// Service Worker 被任意事件唤醒时自动恢复状态与实时长轮询
+restoreStateFromStorage().then(() => {
+  void ensureEventLongPollRunning();
 });
