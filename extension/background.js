@@ -10,11 +10,16 @@ const DEFAULT_SETTINGS = {
   strategy: "auto", // "auto" (DOM优先+OCR回退) | "dom_only" | "force_ocr"
   trigger: {
     enabled: true,
+    click_enabled: true,
     button: "left",
     clicks: 3,
     max_distance_px: 18,
     max_interval_ms: 550,
-    cooldown_ms: 1200
+    cooldown_ms: 1200,
+    gesture_enabled: true,
+    gesture_types: ["circle", "star"],
+    gesture_min_size_px: 60,
+    gesture_max_duration_ms: 2200
   }
 };
 

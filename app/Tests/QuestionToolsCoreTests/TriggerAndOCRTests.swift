@@ -138,4 +138,159 @@ final class TriggerAndOCRTests: XCTestCase {
             "三次握手"
         )
     }
+
+    func testGestureDetectorRecognizesCircleWithLeadingApproach() {
+        var detector = MouseGestureDetector(
+            config: TriggerConfig(
+                enabled: true,
+                clickEnabled: false,
+                cooldownMs: 1000,
+                gestureEnabled: true,
+                enabledGestures: [.circle, .star],
+                gestureMinSizePx: 50,
+                gestureMaxDurationMs: 2200
+            ),
+            yGrowsDown: true
+        )
+
+        var t = 1.0
+        // 前置正常直线接近轨迹（不应破坏画圆识别）
+        for i in 0..<8 {
+            let p = CGPoint(x: 40 + Double(i) * 18, y: 300)
+            XCTAssertNil(detector.registerMove(at: p, timestamp: t))
+            t += 0.02
+        }
+
+        // 顺时针画一个半径 60px 的圆（中心 240, 300）
+        let cx = 240.0, cy = 300.0, r = 60.0
+        var matched: MouseGestureMatch?
+        for step in 0...32 {
+            let angle = Double(step) * (2.0 * .pi / 30.0)
+            let p = CGPoint(x: cx + cos(angle) * r, y: cy + sin(angle) * r)
+            if let m = detector.registerMove(at: p, timestamp: t) {
+                matched = m
+                break
+            }
+            t += 0.025
+        }
+        XCTAssertEqual(matched?.gesture, .circle)
+        XCTAssertLessThan(hypot(Double((matched?.center.x ?? 0) - cx), Double((matched?.center.y ?? 0) - cy)), 25.0)
+    }
+
+    func testGestureDetectorRecognizesFivePointStarWithLeadingApproach() {
+        var detector = MouseGestureDetector(
+            config: TriggerConfig(
+                enabled: true,
+                clickEnabled: false,
+                cooldownMs: 1000,
+                gestureEnabled: true,
+                enabledGestures: [.circle, .star],
+                gestureMinSizePx: 55,
+                gestureMaxDurationMs: 2500
+            ),
+            yGrowsDown: true
+        )
+
+        var t = 1.0
+        // 前置无关移动
+        for i in 0..<6 {
+            XCTAssertNil(detector.registerMove(at: CGPoint(x: 20 + Double(i) * 20, y: 40), timestamp: t))
+            t += 0.02
+        }
+
+        // 一笔画经典五角星（5 顶点按步长 2 连接：0 -> 2 -> 4 -> 1 -> 3 -> 0）
+        let cx = 300.0, cy = 260.0, r = 80.0
+        let outer: [CGPoint] = (0..<5).map { i in
+            let a = -.pi / 2.0 + Double(i) * (2.0 * .pi / 5.0)
+            return CGPoint(x: cx + cos(a) * r, y: cy + sin(a) * r)
+        }
+        let order = [0, 2, 4, 1, 3, 0]
+        var matched: MouseGestureMatch?
+        for seg in 0..<5 {
+            let a = outer[order[seg]]
+            let b = outer[order[seg + 1]]
+            for s in 0...8 {
+                let f = Double(s) / 8.0
+                let p = CGPoint(x: a.x + (b.x - a.x) * f, y: a.y + (b.y - a.y) * f)
+                if let m = detector.registerMove(at: p, timestamp: t) {
+                    matched = m
+                    break
+                }
+                t += 0.025
+            }
+            if matched != nil { break }
+        }
+        XCTAssertEqual(matched?.gesture, .star)
+    }
+
+    func testGestureDetectorRecognizesTriangleAndZShapeAndIgnoresStraightMoves() {
+        var detector = MouseGestureDetector(
+            config: TriggerConfig(
+                enabled: true,
+                clickEnabled: false,
+                cooldownMs: 500,
+                gestureEnabled: true,
+                enabledGestures: [.circle, .star, .triangle, .zShape],
+                gestureMinSizePx: 50,
+                gestureMaxDurationMs: 2200
+            ),
+            yGrowsDown: true
+        )
+
+        // 1. 普通直线阅读移动：绝不能误触
+        var t = 1.0
+        for i in 0..<30 {
+            let p = CGPoint(x: 50 + Double(i) * 14, y: 120 + sin(Double(i) * 0.2) * 8)
+            XCTAssertNil(detector.registerMove(at: p, timestamp: t))
+            t += 0.02
+        }
+
+        // 2. 画 Z 字（右 → 左下 → 右）
+        t += 0.8
+        let zVerts = [
+            CGPoint(x: 100, y: 100),
+            CGPoint(x: 220, y: 100),
+            CGPoint(x: 100, y: 210),
+            CGPoint(x: 225, y: 210)
+        ]
+        var zMatch: MouseGestureMatch?
+        for seg in 0..<3 {
+            let a = zVerts[seg], b = zVerts[seg + 1]
+            for s in 0...8 {
+                let f = Double(s) / 8.0
+                let p = CGPoint(x: a.x + (b.x - a.x) * f, y: a.y + (b.y - a.y) * f)
+                if let m = detector.registerMove(at: p, timestamp: t) {
+                    zMatch = m
+                    break
+                }
+                t += 0.02
+            }
+            if zMatch != nil { break }
+        }
+        XCTAssertEqual(zMatch?.gesture, .zShape)
+
+        // 3. 画三角形 △
+        t += 1.0
+        let triVerts = [
+            CGPoint(x: 200, y: 100),
+            CGPoint(x: 290, y: 240),
+            CGPoint(x: 110, y: 240),
+            CGPoint(x: 202, y: 104)
+        ]
+        var triMatch: MouseGestureMatch?
+        for seg in 0..<3 {
+            let a = triVerts[seg], b = triVerts[seg + 1]
+            for s in 0...8 {
+                let f = Double(s) / 8.0
+                let p = CGPoint(x: a.x + (b.x - a.x) * f, y: a.y + (b.y - a.y) * f)
+                if let m = detector.registerMove(at: p, timestamp: t) {
+                    triMatch = m
+                    break
+                }
+                t += 0.02
+            }
+            if triMatch != nil { break }
+        }
+        XCTAssertEqual(triMatch?.gesture, .triangle)
+    }
 }

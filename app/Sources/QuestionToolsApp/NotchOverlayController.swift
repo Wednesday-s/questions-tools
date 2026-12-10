@@ -281,7 +281,7 @@ final class NotchOverlayController {
 
 /// 基于 CoreAnimation 的纯 GPU 刘海屏动效视图：
 /// 1. 识别中：贴合刘海 U 型物理外缘的 120Hz 平滑往返流光跑马灯
-/// 2. 客观题：刘海正下方均分 4 段（或 5/6 段）微光绿灯；判断正确=整条满绿，错误=半段绿
+/// 2. 客观题：刘海正下方均分 4 段（或 5/6 段）微光灯；判断均分 2 段，正确=亮左边，错误=亮右边
 /// 3. 简答题：从刘海自然延伸的纯黑圆角灵动岛微展核心词
 private final class NotchCanvasView: NSView {
     private var notchWidth: CGFloat = 186

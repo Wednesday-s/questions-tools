@@ -127,12 +127,20 @@ pub struct AppConfig {
     /// 多 AI 模型列表（按数组顺序作为优先级，前一个失败时自动降级到下一个已启用模型）
     pub ai_profiles: Vec<AiModelProfile>,
     pub trigger_enabled: bool,
+    /// 同位置连点触发独立开关（可与免按键手势同时开启或单独使用）
+    pub click_trigger_enabled: bool,
     /// "left" | "right" | "other"
     pub trigger_button: String,
     pub trigger_clicks: u32,
     pub trigger_max_distance_px: f64,
     pub trigger_max_interval_ms: u32,
     pub trigger_cooldown_ms: u32,
+    /// 免按键鼠标轨迹手势触发配置（左右键均不按下时画圆/五角星/三角形/Z字）
+    pub gesture_trigger_enabled: bool,
+    /// 启用的手势类型列表："circle" | "star" | "triangle" | "z_shape"
+    pub gesture_types: Vec<String>,
+    pub gesture_min_size_px: f64,
+    pub gesture_max_duration_ms: u32,
     /// "activeWindow" | "fullScreen" | "customRegion"
     pub capture_mode: String,
     pub enable_cache: bool,
@@ -157,11 +165,16 @@ impl Default for AppConfig {
             )],
             ai,
             trigger_enabled: true,
+            click_trigger_enabled: true,
             trigger_button: "left".to_string(),
             trigger_clicks: 3,
             trigger_max_distance_px: 18.0,
             trigger_max_interval_ms: 550,
             trigger_cooldown_ms: 1200,
+            gesture_trigger_enabled: true,
+            gesture_types: vec!["circle".to_string(), "star".to_string()],
+            gesture_min_size_px: 60.0,
+            gesture_max_duration_ms: 2200,
             capture_mode: "activeWindow".to_string(),
             enable_cache: true,
             custom_region_x: None,

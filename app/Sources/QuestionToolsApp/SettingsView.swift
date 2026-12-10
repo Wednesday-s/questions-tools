@@ -390,7 +390,7 @@ struct TriggerAndDisplayTabView: View {
                 VStack(alignment: .leading, spacing: 3) {
                     Text("• 识别中：紧贴物理刘海左-底-右 U 型外缘呈现平滑往返翠绿流光跑马灯。")
                     Text("• 单选 / 多选：刘海正下方从左到右均分 4 段（1=A、2=B、3=C、4=D），选哪个区域就绿亮哪段。")
-                    Text("• 判断 / 简答：判断正确 = 整条全绿、错误 = 半段绿亮；简答题在刘海下方微展黑色灵动岛核心词。")
+                    Text("• 判断 / 简答：判断均分 2 段，正确 = 亮左边、错误 = 亮右边；简答题在刘海下方微展黑色灵动岛核心词。")
                 }
                 .font(.caption)
                 .foregroundStyle(.secondary)
@@ -414,6 +414,42 @@ struct TriggerAndDisplayTabView: View {
                     .pickerStyle(.segmented)
                     .frame(maxWidth: 340)
                 }
+
+                HStack(spacing: 12) {
+                    Text("自定义菜单栏图标：")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+
+                    Group {
+                        if let icon = state.customMenuBarIcon {
+                            Image(nsImage: icon)
+                                .resizable()
+                                .aspectRatio(contentMode: .fit)
+                        } else {
+                            Image(systemName: "photo")
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .frame(width: 28, height: 22)
+                    .padding(3)
+                    .background(RoundedRectangle(cornerRadius: 5).fill(Color.primary.opacity(0.06)))
+
+                    Button("选择图片（JPG / PNG）…") { state.chooseCustomMenuBarIcon() }
+                    if state.customMenuBarIconPath != nil {
+                        Button("恢复默认图标") { state.resetCustomMenuBarIcon() }
+                    }
+                    if let err = state.customMenuBarIconError {
+                        Text(err)
+                            .font(.caption)
+                            .foregroundStyle(.red)
+                    }
+                    Spacer()
+                }
+                .controlSize(.small)
+
+                Text("设置后待机/暂停时菜单栏显示你的图片（建议使用正方形、透明背景的 PNG）；识别中与出结果时仍按上方显示风格展示答案。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
 
                 HStack(spacing: 12) {
                     Text("高亮主题颜色：")
@@ -511,35 +547,116 @@ struct TriggerAndDisplayTabView: View {
     }
 
     private var triggerAndCaptureSection: some View {
-        GroupBox("全局触发器与屏幕采集范围") {
-            VStack(alignment: .leading, spacing: 12) {
-                HStack(spacing: 16) {
-                    Picker("触发按键", selection: $state.triggerConfig.button) {
-                        ForEach(TriggerMouseButton.allCases) { btn in
-                            Text(btn.displayName).tag(btn)
-                        }
-                    }
-                    .frame(maxWidth: 210)
-                    .onChange(of: state.triggerConfig.button) { _, _ in
-                        state.applyRuntimeTriggerConfigAndPersist()
+        GroupBox("多类型触发规则与屏幕采集（可同时启用多种触发方式）") {
+            VStack(alignment: .leading, spacing: 14) {
+                // 触发方式 1：免按键鼠标轨迹手势
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack {
+                        Toggle("免按键鼠标轨迹手势（左右键都不按下，直接移动鼠标/触控板绘制触发）", isOn: $state.triggerConfig.gestureEnabled)
+                            .font(.subheadline.weight(.semibold))
+                            .onChange(of: state.triggerConfig.gestureEnabled) { _, _ in
+                                state.applyRuntimeTriggerConfigAndPersist()
+                            }
+                        Spacer()
                     }
 
-                    Stepper("连点次数：\(state.triggerConfig.requiredClicks) 次", value: $state.triggerConfig.requiredClicks, in: 2...6)
-                        .onChange(of: state.triggerConfig.requiredClicks) { _, _ in
+                    HStack(spacing: 12) {
+                        Text("启用的手势：")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        ForEach(MouseGestureType.allCases) { gesture in
+                            Toggle(gesture.displayName, isOn: Binding(
+                                get: { state.triggerConfig.enabledGestures.contains(gesture) },
+                                set: { enabled in
+                                    if enabled {
+                                        state.triggerConfig.enabledGestures.insert(gesture)
+                                    } else {
+                                        state.triggerConfig.enabledGestures.remove(gesture)
+                                    }
+                                    state.applyRuntimeTriggerConfigAndPersist()
+                                }
+                            ))
+                            .toggleStyle(.checkbox)
+                            .font(.caption)
+                            .help(gesture.shortTip)
+                        }
+                    }
+                    .disabled(!state.triggerConfig.gestureEnabled)
+
+                    HStack(spacing: 16) {
+                        Stepper(
+                            "最小图形尺寸：\(Int(state.triggerConfig.gestureMinSizePx)) px",
+                            value: $state.triggerConfig.gestureMinSizePx,
+                            in: 40...160,
+                            step: 10
+                        )
+                        .onChange(of: state.triggerConfig.gestureMinSizePx) { _, _ in
                             state.applyRuntimeTriggerConfigAndPersist()
                         }
+
+                        Stepper(
+                            "最长绘制时长：\(String(format: "%.1f", Double(state.triggerConfig.gestureMaxDurationMs) / 1000.0)) 秒",
+                            value: $state.triggerConfig.gestureMaxDurationMs,
+                            in: 1000...4000,
+                            step: 200
+                        )
+                        .onChange(of: state.triggerConfig.gestureMaxDurationMs) { _, _ in
+                            state.applyRuntimeTriggerConfigAndPersist()
+                        }
+                    }
+                    .font(.caption)
+                    .disabled(!state.triggerConfig.gestureEnabled)
+
+                    Text("提示：零点击副作用，不会误选网页选项。在 Chrome 多题页中用鼠标免按键画圆圈住某道题，会自动以手势中心精准锁定该题！")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+
+                    GesturePracticePadView(
+                        config: state.triggerConfig,
+                        accentColor: state.highlightAccentColor
+                    )
                 }
 
-                HStack(spacing: 16) {
-                    Stepper("位置容差：\(Int(state.triggerConfig.maxDistancePx)) px", value: $state.triggerConfig.maxDistancePx, in: 4...80, step: 2)
-                        .onChange(of: state.triggerConfig.maxDistancePx) { _, _ in
+                Divider()
+
+                // 触发方式 2：同位置连点
+                VStack(alignment: .leading, spacing: 10) {
+                    Toggle("同位置连点触发（可与上方手势同时开启）", isOn: $state.triggerConfig.clickEnabled)
+                        .font(.subheadline.weight(.semibold))
+                        .onChange(of: state.triggerConfig.clickEnabled) { _, _ in
                             state.applyRuntimeTriggerConfigAndPersist()
                         }
 
-                    Stepper("点击间隔：\(state.triggerConfig.maxIntervalMs) ms", value: $state.triggerConfig.maxIntervalMs, in: 200...1500, step: 50)
-                        .onChange(of: state.triggerConfig.maxIntervalMs) { _, _ in
+                    HStack(spacing: 16) {
+                        Picker("触发按键", selection: $state.triggerConfig.button) {
+                            ForEach(TriggerMouseButton.allCases) { btn in
+                                Text(btn.displayName).tag(btn)
+                            }
+                        }
+                        .frame(maxWidth: 210)
+                        .onChange(of: state.triggerConfig.button) { _, _ in
                             state.applyRuntimeTriggerConfigAndPersist()
                         }
+
+                        Stepper("连点次数：\(state.triggerConfig.requiredClicks) 次", value: $state.triggerConfig.requiredClicks, in: 2...6)
+                            .onChange(of: state.triggerConfig.requiredClicks) { _, _ in
+                                state.applyRuntimeTriggerConfigAndPersist()
+                            }
+                    }
+                    .disabled(!state.triggerConfig.clickEnabled)
+
+                    HStack(spacing: 16) {
+                        Stepper("位置容差：\(Int(state.triggerConfig.maxDistancePx)) px", value: $state.triggerConfig.maxDistancePx, in: 4...80, step: 2)
+                            .onChange(of: state.triggerConfig.maxDistancePx) { _, _ in
+                                state.applyRuntimeTriggerConfigAndPersist()
+                            }
+
+                        Stepper("点击间隔：\(state.triggerConfig.maxIntervalMs) ms", value: $state.triggerConfig.maxIntervalMs, in: 200...1500, step: 50)
+                            .onChange(of: state.triggerConfig.maxIntervalMs) { _, _ in
+                                state.applyRuntimeTriggerConfigAndPersist()
+                            }
+                    }
+                    .disabled(!state.triggerConfig.clickEnabled)
                 }
 
                 Divider()
@@ -568,6 +685,108 @@ struct TriggerAndDisplayTabView: View {
             }
             .padding(.vertical, 6)
         }
+    }
+}
+
+/// 内置免按键手势试画练习板：鼠标移入区域内不按任何按键，直接画圆 / 五角星 / 三角形 / Z字即可实时验证识别手感。
+private struct GesturePracticePadView: View {
+    let config: TriggerConfig
+    let accentColor: Color
+
+    @State private var detector = MouseGestureDetector(config: TriggerConfig(), yGrowsDown: true)
+    @State private var trailPoints: [CGPoint] = []
+    @State private var lastMatchedLabel: String?
+    @State private var isHovering: Bool = false
+
+    var body: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 10)
+                .fill(Color(nsColor: .textBackgroundColor).opacity(0.65))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 10)
+                        .strokeBorder(
+                            isHovering ? accentColor.opacity(0.65) : Color.secondary.opacity(0.25),
+                            style: StrokeStyle(lineWidth: 1.2, dash: [5, 4])
+                        )
+                )
+
+            Canvas { context, _ in
+                guard trailPoints.count >= 2 else { return }
+                var path = Path()
+                path.move(to: trailPoints[0])
+                for pt in trailPoints.dropFirst() {
+                    path.addLine(to: pt)
+                }
+                context.stroke(
+                    path,
+                    with: .color(accentColor.opacity(0.8)),
+                    style: StrokeStyle(lineWidth: 2.4, lineCap: .round, lineJoin: .round)
+                )
+            }
+
+            VStack(spacing: 4) {
+                if let matched = lastMatchedLabel {
+                    Label("识别成功：\(matched)", systemImage: "checkmark.seal.fill")
+                        .font(.callout.weight(.semibold))
+                        .foregroundStyle(accentColor)
+                } else {
+                    Text("免按键手势试画区：将鼠标移入此处（不要按鼠标键），直接画圆 ○ / 五角星 ☆ / 三角形 △ / Z字")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .allowsHitTesting(false)
+        }
+        .frame(height: 120)
+        .onAppear {
+            syncDetectorConfig()
+        }
+        .onChange(of: config) { _, _ in
+            syncDetectorConfig()
+        }
+        .onContinuousHover { phase in
+            switch phase {
+            case let .active(location):
+                isHovering = true
+                // 仅在无按键按下时采样
+                if NSEvent.pressedMouseButtons != 0 {
+                    detector.reset()
+                    trailPoints.removeAll()
+                    return
+                }
+                let now = ProcessInfo.processInfo.systemUptime
+                trailPoints.append(location)
+                if trailPoints.count > 90 {
+                    trailPoints.removeFirst(trailPoints.count - 90)
+                }
+                if let match = detector.registerMove(at: location, timestamp: now) {
+                    lastMatchedLabel = match.gesture.displayName
+                    trailPoints.removeAll()
+                    let labelSnapshot = match.gesture.displayName
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) {
+                        if lastMatchedLabel == labelSnapshot {
+                            lastMatchedLabel = nil
+                        }
+                    }
+                }
+            case .ended:
+                isHovering = false
+                detector.reset()
+                trailPoints.removeAll()
+            }
+        }
+    }
+
+    private func syncDetectorConfig() {
+        var practiceCfg = config
+        practiceCfg.enabled = true
+        practiceCfg.gestureEnabled = true
+        practiceCfg.cooldownMs = 500
+        if practiceCfg.enabledGestures.isEmpty {
+            practiceCfg.enabledGestures = Set(MouseGestureType.allCases)
+        }
+        detector.config = practiceCfg
+        detector.reset()
     }
 }
 

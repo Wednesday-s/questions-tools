@@ -64,11 +64,16 @@
     strategy: "auto",
     trigger: {
       enabled: true,
+      click_enabled: true,
       button: "left",
       clicks: 3,
       max_distance_px: 18,
       max_interval_ms: 550,
-      cooldown_ms: 1200
+      cooldown_ms: 1200,
+      gesture_enabled: true,
+      gesture_types: ["circle", "star"],
+      gesture_min_size_px: 60,
+      gesture_max_duration_ms: 2200
     }
   };
 
@@ -76,6 +81,7 @@
   let lastClickTime = 0;
   let clickCount = 0;
   let lastTriggerTime = 0;
+  let gestureSamples = [];
 
   let lastContextTarget = null;
   let lastContextPoint = null;
@@ -832,6 +838,369 @@
     };
   }
 
+  // MARK: - 免按键鼠标轨迹手势识别（画圆 / 五角星 / 三角形 / Z字）
+
+  function ptDist(a, b) {
+    return Math.hypot(b.x - a.x, b.y - a.y);
+  }
+
+  function ptBounds(pts) {
+    let minX = pts[0].x, maxX = pts[0].x, minY = pts[0].y, maxY = pts[0].y;
+    for (let i = 1; i < pts.length; i += 1) {
+      if (pts[i].x < minX) minX = pts[i].x;
+      if (pts[i].x > maxX) maxX = pts[i].x;
+      if (pts[i].y < minY) minY = pts[i].y;
+      if (pts[i].y > maxY) maxY = pts[i].y;
+    }
+    return { x: minX, y: minY, width: maxX - minX, height: maxY - minY, midX: (minX + maxX) / 2, midY: (minY + maxY) / 2 };
+  }
+
+  function signedTurn(a, b, c) {
+    const v1x = b.x - a.x, v1y = b.y - a.y;
+    const v2x = c.x - b.x, v2y = c.y - b.y;
+    return Math.atan2(v1x * v2y - v1y * v2x, v1x * v2x + v1y * v2y);
+  }
+
+  function perpDist(p, a, b) {
+    const dx = b.x - a.x, dy = b.y - a.y;
+    const denom = Math.hypot(dx, dy);
+    if (denom < 1e-6) return ptDist(p, a);
+    return Math.abs(dy * p.x - dx * p.y + b.x * a.y - b.y * a.x) / denom;
+  }
+
+  function maxEdgeDeviation(pts, start, end) {
+    if (end - start < 2) return 0;
+    let best = 0;
+    for (let i = start + 1; i < end; i += 1) {
+      const d = perpDist(pts[i], pts[start], pts[end]);
+      if (d > best) best = d;
+    }
+    return best;
+  }
+
+  function rdpIndices(pts, epsilon) {
+    if (pts.length < 2) return pts.map((_, i) => i);
+    const keep = new Uint8Array(pts.length);
+    keep[0] = 1;
+    keep[pts.length - 1] = 1;
+    const stack = [[0, pts.length - 1]];
+    while (stack.length > 0) {
+      const [start, end] = stack.pop();
+      if (end - start < 2) continue;
+      let maxD = 0;
+      let split = start;
+      for (let i = start + 1; i < end; i += 1) {
+        const d = perpDist(pts[i], pts[start], pts[end]);
+        if (d > maxD) {
+          maxD = d;
+          split = i;
+        }
+      }
+      if (maxD > epsilon) {
+        keep[split] = 1;
+        stack.push([start, split], [split, end]);
+      }
+    }
+    const out = [];
+    for (let i = 0; i < keep.length; i += 1) {
+      if (keep[i]) out.push(i);
+    }
+    return out;
+  }
+
+  function segmentsIntersect(a1, a2, b1, b2) {
+    const cross = (o, p, q) => (p.x - o.x) * (q.y - o.y) - (p.y - o.y) * (q.x - o.x);
+    const d1 = cross(a1, a2, b1);
+    const d2 = cross(a1, a2, b2);
+    const d3 = cross(b1, b2, a1);
+    const d4 = cross(b1, b2, a2);
+    return ((d1 > 0 && d2 < 0) || (d1 < 0 && d2 > 0)) && ((d3 > 0 && d4 < 0) || (d3 < 0 && d4 > 0));
+  }
+
+  function detectStarGesture(samples, minSize, maxDurMs) {
+    if (samples.length < 15) return null;
+    const maxDur = Math.max(2200, maxDurMs * 1.25);
+    const pts = samples;
+    const bAll = ptBounds(pts);
+    const diagAll = Math.hypot(bAll.width, bAll.height);
+    if (diagAll < minSize) return null;
+
+    for (const factor of [0.075, 0.105, 0.135]) {
+      const eps = Math.max(10, diagAll * factor);
+      const simp = rdpIndices(pts, eps);
+      if (simp.length < 6) continue;
+      const trims = simp.length >= 7 ? [0, 1] : [0];
+      for (const trimEnd of trims) {
+        const endI = simp.length - 1 - trimEnd;
+        const startI = endI - 5;
+        if (startI < 0) continue;
+        const vIdx = simp.slice(startI, endI + 1);
+        const dur = samples[vIdx[5]].t - samples[vIdx[0]].t;
+        if (dur > maxDur) continue;
+        const verts = vIdx.map((idx) => pts[idx]);
+        const rect = ptBounds(pts.slice(vIdx[0], vIdx[5] + 1));
+        if (rect.width < minSize * 0.85 || rect.height < minSize * 0.85 || Math.max(rect.width, rect.height) > 900) {
+          continue;
+        }
+        const diag = Math.hypot(rect.width, rect.height);
+        const lens = [];
+        for (let i = 0; i < 5; i += 1) lens.push(ptDist(verts[i], verts[i + 1]));
+        const avgLen = lens.reduce((a, b) => a + b, 0) / 5;
+        if (avgLen < minSize * 0.65 || Math.min(...lens) < avgLen * 0.36 || Math.max(...lens) > avgLen * 1.85) {
+          continue;
+        }
+        if (ptDist(verts[0], verts[5]) > Math.max(44, diag * 0.46)) continue;
+
+        const turns = [];
+        for (let i = 0; i < 4; i += 1) turns.push(signedTurn(verts[i], verts[i + 1], verts[i + 2]));
+        const sameSign = turns.every((t) => t > 0) || turns.every((t) => t < 0);
+        if (!sameSign) continue;
+        const minRad = (108 * Math.PI) / 180;
+        const maxRad = (172 * Math.PI) / 180;
+        if (!turns.every((t) => Math.abs(t) >= minRad && Math.abs(t) <= maxRad)) continue;
+
+        let inter = 0;
+        for (let i = 0; i < 5; i += 1) {
+          for (let j = i + 2; j < 5; j += 1) {
+            if (i === 0 && j === 4) continue;
+            if (segmentsIntersect(verts[i], verts[i + 1], verts[j], verts[j + 1])) inter += 1;
+          }
+        }
+        if (inter < 2) continue;
+        return { gesture: "star", center: { x: rect.midX, y: rect.midY }, bounds: rect };
+      }
+    }
+    return null;
+  }
+
+  function detectTriangleGesture(samples, minSize, maxDurMs) {
+    if (samples.length < 10) return null;
+    const pts = samples;
+    const bAll = ptBounds(pts);
+    const diagAll = Math.hypot(bAll.width, bAll.height);
+    if (diagAll < minSize) return null;
+
+    for (const factor of [0.08, 0.115]) {
+      const simp = rdpIndices(pts, Math.max(10, diagAll * factor));
+      if (simp.length < 4) continue;
+      const vIdx = simp.slice(-4);
+      if (samples[vIdx[3]].t - samples[vIdx[0]].t > maxDurMs) continue;
+      const verts = vIdx.map((idx) => pts[idx]);
+      const rect = ptBounds(pts.slice(vIdx[0], vIdx[3] + 1));
+      if (rect.width < minSize * 0.85 || rect.height < minSize * 0.85 || Math.max(rect.width, rect.height) > 850) {
+        continue;
+      }
+      const diag = Math.hypot(rect.width, rect.height);
+      const lens = [ptDist(verts[0], verts[1]), ptDist(verts[1], verts[2]), ptDist(verts[2], verts[3])];
+      const avg = (lens[0] + lens[1] + lens[2]) / 3;
+      if (avg < minSize * 0.65 || Math.min(...lens) < avg * 0.35 || Math.max(...lens) > avg * 1.9) continue;
+      if (ptDist(verts[0], verts[3]) > Math.max(30, diag * 0.28)) continue;
+      if (segmentsIntersect(verts[0], verts[1], verts[2], verts[3])) continue;
+
+      const t1 = signedTurn(verts[0], verts[1], verts[2]);
+      const t2 = signedTurn(verts[1], verts[2], verts[3]);
+      const t3 = signedTurn(verts[2], verts[3], verts[1]);
+      if (!((t1 > 0 && t2 > 0 && t3 > 0) || (t1 < 0 && t2 < 0 && t3 < 0))) continue;
+      const minRad = (85 * Math.PI) / 180;
+      const maxRad = (138 * Math.PI) / 180;
+      if (Math.abs(t1) < minRad || Math.abs(t1) > maxRad || Math.abs(t2) < minRad || Math.abs(t2) > maxRad) continue;
+      if (Math.abs(t3) < (75 * Math.PI) / 180 || Math.abs(t3) > (160 * Math.PI) / 180) continue;
+
+      const maxDev = Math.max(
+        maxEdgeDeviation(pts, vIdx[0], vIdx[1]),
+        maxEdgeDeviation(pts, vIdx[1], vIdx[2]),
+        maxEdgeDeviation(pts, vIdx[2], vIdx[3])
+      );
+      if (maxDev > diag * 0.135) continue;
+      return { gesture: "triangle", center: { x: rect.midX, y: rect.midY }, bounds: rect };
+    }
+    return null;
+  }
+
+  function detectZShapeGesture(samples, minSize, maxDurMs) {
+    if (samples.length < 9) return null;
+    const pts = samples;
+    const bAll = ptBounds(pts);
+    const diagAll = Math.hypot(bAll.width, bAll.height);
+    if (diagAll < minSize) return null;
+
+    const simp = rdpIndices(pts, Math.max(10, diagAll * 0.09));
+    if (simp.length < 4) return null;
+    const vIdx = simp.slice(-4);
+    if (samples[vIdx[3]].t - samples[vIdx[0]].t > maxDurMs) return null;
+
+    const verts = vIdx.map((idx) => pts[idx]);
+    const rect = ptBounds(pts.slice(vIdx[0], vIdx[3] + 1));
+    if (rect.width < minSize * 0.85 || rect.height < minSize * 0.75 || Math.max(rect.width, rect.height) > 850) {
+      return null;
+    }
+    const diag = Math.hypot(rect.width, rect.height);
+    if (ptDist(verts[0], verts[3]) < diag * 0.50) return null;
+
+    const dx1 = verts[1].x - verts[0].x, dy1 = verts[1].y - verts[0].y;
+    const dx2 = verts[2].x - verts[1].x, dy2 = verts[2].y - verts[1].y;
+    const dx3 = verts[3].x - verts[2].x, dy3 = verts[3].y - verts[2].y;
+    if (Math.hypot(dx1, dy1) < minSize * 0.60 || Math.hypot(dx2, dy2) < minSize * 0.70 || Math.hypot(dx3, dy3) < minSize * 0.60) {
+      return null;
+    }
+    if (!(dx1 > 0 && Math.abs(dy1) <= dx1 * 0.58)) return null;
+    if (!(dx2 < 0 && dy2 > 0 && Math.abs(dx2) >= minSize * 0.40 && dy2 >= minSize * 0.45)) return null;
+    if (!(dx3 > 0 && Math.abs(dy3) <= dx3 * 0.58)) return null;
+
+    const t1 = signedTurn(verts[0], verts[1], verts[2]);
+    const t2 = signedTurn(verts[1], verts[2], verts[3]);
+    if (t1 * t2 >= 0) return null;
+    const minRad = (100 * Math.PI) / 180;
+    const maxRad = (172 * Math.PI) / 180;
+    if (Math.abs(t1) < minRad || Math.abs(t1) > maxRad || Math.abs(t2) < minRad || Math.abs(t2) > maxRad) {
+      return null;
+    }
+    return { gesture: "z_shape", center: { x: rect.midX, y: rect.midY }, bounds: rect };
+  }
+
+  function detectCircleGesture(samples, minSize, maxDurMs) {
+    if (samples.length < 12) return null;
+    const dec = [samples[0]];
+    for (let i = 1; i < samples.length; i += 1) {
+      if (ptDist(dec[dec.length - 1], samples[i]) >= 9) dec.push(samples[i]);
+    }
+    if (dec[dec.length - 1] !== samples[samples.length - 1]) {
+      dec.push(samples[samples.length - 1]);
+    }
+    if (dec.length < 10) return null;
+
+    const endIdx = dec.length - 1;
+    let cumSigned = 0, posTurn = 0, negTurn = 0, maxTurn = 0;
+
+    for (let i = endIdx - 2; i >= 0; i -= 1) {
+      if (dec[endIdx].t - dec[i].t > maxDurMs) break;
+      const turn = signedTurn(dec[i], dec[i + 1], dec[i + 2]);
+      cumSigned += turn;
+      if (turn >= 0) posTurn += turn;
+      else negTurn += -turn;
+      maxTurn = Math.max(maxTurn, Math.abs(turn));
+
+      const absCum = Math.abs(cumSigned);
+      if (absCum > 7.4) break;
+      if (absCum >= 5.15 && endIdx - i >= 8) {
+        const totalAbs = posTurn + negTurn;
+        if (totalAbs <= 0 || Math.max(posTurn, negTurn) / totalAbs < 0.80) continue;
+        if (maxTurn > (115 * Math.PI) / 180) continue;
+
+        const slice = dec.slice(i, endIdx + 1);
+        const rect = ptBounds(slice);
+        if (rect.width < minSize || rect.height < minSize || Math.max(rect.width, rect.height) > 820) continue;
+        if (Math.min(rect.width, rect.height) / Math.max(rect.width, rect.height) < 0.50) continue;
+        if (ptDist(slice[0], slice[slice.length - 1]) > Math.max(36, Math.max(rect.width, rect.height) * 0.48)) continue;
+
+        let cx = 0, cy = 0;
+        for (const p of slice) { cx += p.x; cy += p.y; }
+        cx /= slice.length;
+        cy /= slice.length;
+        const centerPt = { x: cx, y: cy };
+        const radii = slice.map((p) => ptDist(p, centerPt));
+        const meanR = radii.reduce((a, b) => a + b, 0) / radii.length;
+        if (meanR < minSize * 0.34) continue;
+        const variance = radii.reduce((acc, r) => acc + (r - meanR) * (r - meanR), 0) / radii.length;
+        if (Math.sqrt(variance) / meanR > 0.31) continue;
+
+        let pathLen = 0;
+        for (let k = 0; k < slice.length - 1; k += 1) pathLen += ptDist(slice[k], slice[k + 1]);
+        const circ = 2 * Math.PI * meanR;
+        if (pathLen < circ * 0.72 || pathLen > circ * 1.65) continue;
+
+        return { gesture: "circle", center: { x: rect.midX, y: rect.midY }, bounds: rect };
+      }
+    }
+    return null;
+  }
+
+  function registerHoverMovePoint(x, y, nowMs, triggerCfg = settings.trigger) {
+    if (!triggerCfg || !triggerCfg.enabled || !triggerCfg.gesture_enabled) return null;
+    const enabledList = Array.isArray(triggerCfg.gesture_types) ? triggerCfg.gesture_types : [];
+    if (enabledList.length === 0) return null;
+
+    const cooldown = Number(triggerCfg.cooldown_ms) || 1200;
+    if (lastTriggerTime > 0 && nowMs - lastTriggerTime < cooldown) {
+      return null;
+    }
+
+    if (gestureSamples.length > 0) {
+      const last = gestureSamples[gestureSamples.length - 1];
+      const dt = nowMs - last.t;
+      if (dt < 0 || dt > 500) {
+        gestureSamples = [];
+      } else if (Math.hypot(x - last.x, y - last.y) < 5) {
+        return null;
+      }
+    }
+
+    gestureSamples.push({ x, y, t: nowMs });
+    const maxDurMs = Math.max(800, Number(triggerCfg.gesture_max_duration_ms) || 2200);
+    const cutoff = nowMs - (maxDurMs + 600);
+    while (gestureSamples.length > 0 && gestureSamples[0].t < cutoff) {
+      gestureSamples.shift();
+    }
+    if (gestureSamples.length > 180) {
+      gestureSamples = gestureSamples.slice(-180);
+    }
+    if (gestureSamples.length < 8) return null;
+
+    const minSize = Math.max(35, Number(triggerCfg.gesture_min_size_px) || 60);
+    const enabledSet = new Set(enabledList);
+
+    let match = null;
+    if (enabledSet.has("star")) match = detectStarGesture(gestureSamples, minSize, maxDurMs);
+    if (!match && enabledSet.has("triangle")) match = detectTriangleGesture(gestureSamples, minSize, maxDurMs);
+    if (!match && enabledSet.has("z_shape")) match = detectZShapeGesture(gestureSamples, minSize, maxDurMs);
+    if (!match && enabledSet.has("circle")) match = detectCircleGesture(gestureSamples, minSize, maxDurMs);
+
+    if (match) {
+      lastTriggerTime = nowMs;
+      gestureSamples = [];
+      return match;
+    }
+    return null;
+  }
+
+  document.addEventListener(
+    "mousemove",
+    (event) => {
+      if (!settings.enabled || !settings.trigger || !settings.trigger.enabled || !settings.trigger.gesture_enabled) {
+        return;
+      }
+      // 仅在左右中键全部松开（无任何按键按下）时识别免按键手势
+      if (event.buttons !== 0) {
+        gestureSamples = [];
+        return;
+      }
+      const match = registerHoverMovePoint(event.clientX, event.clientY, performance.now(), settings.trigger);
+      if (match) {
+        const centerTarget =
+          (typeof document.elementFromPoint === "function" &&
+            document.elementFromPoint(match.center.x, match.center.y)) ||
+          event.target;
+        const extracted = extractQuestionOrFallback(centerTarget, settings.strategy, {
+          fromMultiClick: false,
+          clickPoint: match.center
+        });
+        try {
+          chrome.runtime.sendMessage({
+            type: "TRIGGER_SOLVE_FROM_CONTENT",
+            mode: extracted.mode,
+            text: extracted.text || "",
+            reason: `${extracted.reason || "dom"}_gesture_${match.gesture}`,
+            pageTitle: document.title || "",
+            pageUrl: location.href || ""
+          });
+        } catch {
+          // ignore if service worker restarting
+        }
+      }
+    },
+    { passive: true, capture: true }
+  );
+
   document.addEventListener(
     "contextmenu",
     (event) => {
@@ -845,6 +1214,7 @@
   document.addEventListener(
     "mousedown",
     (event) => {
+      gestureSamples = [];
       if (!settings.enabled) return;
 
       // 右击前记录目标位置并唤醒后台同步
@@ -855,7 +1225,7 @@
         pingHeartbeat();
       }
 
-      if (!settings.trigger || !settings.trigger.enabled) return;
+      if (!settings.trigger || !settings.trigger.enabled || settings.trigger.click_enabled === false) return;
       const btn = mapMouseButton(event.button);
       if (btn !== settings.trigger.button) return;
 
@@ -969,7 +1339,12 @@
     window.__questionToolsTestHooks = {
       extractCleanInnerText,
       isMultiQuestionContainer,
-      extractQuestionOrFallback
+      extractQuestionOrFallback,
+      registerHoverMovePoint,
+      resetGestureSamples: () => {
+        gestureSamples = [];
+        lastTriggerTime = 0;
+      }
     };
   }
 })();

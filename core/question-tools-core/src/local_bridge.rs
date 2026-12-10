@@ -241,11 +241,16 @@ struct HealthResponse {
 #[derive(Debug, Serialize)]
 struct TriggerSyncPayload {
     enabled: bool,
+    click_enabled: bool,
     button: String,
     clicks: u32,
     max_distance_px: f64,
     max_interval_ms: u32,
     cooldown_ms: u32,
+    gesture_enabled: bool,
+    gesture_types: Vec<String>,
+    gesture_min_size_px: f64,
+    gesture_max_duration_ms: u32,
 }
 
 #[derive(Debug, Serialize)]
@@ -578,11 +583,16 @@ fn build_status_response(cfg: &crate::models::AppConfig, snap: BridgeSnapshot) -
         last_error: snap.last_error,
         trigger: TriggerSyncPayload {
             enabled: cfg.trigger_enabled,
+            click_enabled: cfg.click_trigger_enabled,
             button: cfg.trigger_button.clone(),
             clicks: cfg.trigger_clicks,
             max_distance_px: cfg.trigger_max_distance_px,
             max_interval_ms: cfg.trigger_max_interval_ms,
             cooldown_ms: cfg.trigger_cooldown_ms,
+            gesture_enabled: cfg.gesture_trigger_enabled,
+            gesture_types: cfg.gesture_types.clone(),
+            gesture_min_size_px: cfg.gesture_min_size_px,
+            gesture_max_duration_ms: cfg.gesture_max_duration_ms,
         },
         latest_record: snap.latest_record,
     }

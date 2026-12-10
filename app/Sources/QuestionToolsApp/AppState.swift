@@ -4,6 +4,7 @@ import Foundation
 import QuestionToolsCore
 import QuestionToolsKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 extension NSColor {
     static func fromHex(_ hex: String, fallback: NSColor = NSColor(calibratedRed: 0.16, green: 0.80, blue: 0.42, alpha: 1.0)) -> NSColor {
@@ -269,6 +270,99 @@ final class AppState: ObservableObject {
                 highlightAccentHex = hex
             }
         }
+    }
+
+    // MARK: - 自定义菜单栏图标（JPG / PNG）
+
+    private static let customIconPathDefaultsKey = "qt.customMenuBarIconPath"
+
+    /// 已导入到 Application Support 的自定义图标路径；为空表示使用内置风格图标
+    @Published private(set) var customMenuBarIconPath: String? = {
+        guard let path = UserDefaults.standard.string(forKey: "qt.customMenuBarIconPath"),
+              FileManager.default.fileExists(atPath: path)
+        else { return nil }
+        return path
+    }()
+
+    @Published private(set) var customMenuBarIconError: String?
+
+    private var cachedCustomMenuBarIcon: NSImage?
+
+    /// 缩放到菜单栏尺寸（高 18pt，宽度按比例且不超过 36pt）的自定义图标
+    var customMenuBarIcon: NSImage? {
+        if let cachedCustomMenuBarIcon { return cachedCustomMenuBarIcon }
+        guard let path = customMenuBarIconPath,
+              let source = NSImage(contentsOfFile: path),
+              source.size.width > 0, source.size.height > 0
+        else { return nil }
+        let targetHeight: CGFloat = 18
+        let ratio = source.size.width / source.size.height
+        let targetSize = NSSize(width: min(36, max(10, targetHeight * ratio)), height: targetHeight)
+        let resized = NSImage(size: targetSize, flipped: false) { rect in
+            let fitScale = min(rect.width / source.size.width, rect.height / source.size.height)
+            let drawSize = NSSize(width: source.size.width * fitScale, height: source.size.height * fitScale)
+            let drawRect = NSRect(
+                x: (rect.width - drawSize.width) / 2,
+                y: (rect.height - drawSize.height) / 2,
+                width: drawSize.width,
+                height: drawSize.height
+            )
+            source.draw(in: drawRect, from: .zero, operation: .sourceOver, fraction: 1.0)
+            return true
+        }
+        resized.isTemplate = false
+        cachedCustomMenuBarIcon = resized
+        return resized
+    }
+
+    /// 弹出文件选择器，导入 JPG / PNG 作为菜单栏图标
+    func chooseCustomMenuBarIcon() {
+        let panel = NSOpenPanel()
+        panel.title = "选择菜单栏图标图片（JPG / PNG）"
+        panel.allowedContentTypes = [.png, .jpeg]
+        panel.allowsMultipleSelection = false
+        panel.canChooseDirectories = false
+        NSApp.activate(ignoringOtherApps: true)
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        importCustomMenuBarIcon(from: url)
+    }
+
+    func importCustomMenuBarIcon(from url: URL) {
+        customMenuBarIconError = nil
+        let ext = url.pathExtension.lowercased()
+        guard ["png", "jpg", "jpeg"].contains(ext) else {
+            customMenuBarIconError = "仅支持 JPG / PNG 格式图片"
+            return
+        }
+        guard let image = NSImage(contentsOf: url), image.size.width > 0, image.size.height > 0 else {
+            customMenuBarIconError = "无法读取该图片，请换一张试试"
+            return
+        }
+        do {
+            let fm = FileManager.default
+            let base = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+                .appendingPathComponent("QuestionTools", isDirectory: true)
+            try fm.createDirectory(at: base, withIntermediateDirectories: true)
+            // 清理旧图标
+            if let old = customMenuBarIconPath { try? fm.removeItem(atPath: old) }
+            let dest = base.appendingPathComponent("custom-menubar-icon-\(Int(Date().timeIntervalSince1970)).\(ext)")
+            try fm.copyItem(at: url, to: dest)
+            UserDefaults.standard.set(dest.path, forKey: Self.customIconPathDefaultsKey)
+            cachedCustomMenuBarIcon = nil
+            customMenuBarIconPath = dest.path
+            applyDisplay(style: lastDisplayedStyle, menuBarText: lastDisplayedText)
+        } catch {
+            customMenuBarIconError = "导入图标失败：\(error.localizedDescription)"
+        }
+    }
+
+    func resetCustomMenuBarIcon() {
+        if let old = customMenuBarIconPath { try? FileManager.default.removeItem(atPath: old) }
+        UserDefaults.standard.removeObject(forKey: Self.customIconPathDefaultsKey)
+        cachedCustomMenuBarIcon = nil
+        customMenuBarIconPath = nil
+        customMenuBarIconError = nil
+        applyDisplay(style: lastDisplayedStyle, menuBarText: lastDisplayedText)
     }
 
     // 多 AI 模型持久化配置（按顺序执行，前一个失败时自动降级到下一个已启用模型）
@@ -560,11 +654,18 @@ final class AppState: ObservableObject {
             ai: primaryAi,
             aiProfiles: coreProfiles,
             triggerEnabled: triggerConfig.enabled,
+            clickTriggerEnabled: triggerConfig.clickEnabled,
             triggerButton: triggerConfig.button.rawValue,
             triggerClicks: UInt32(triggerConfig.requiredClicks),
             triggerMaxDistancePx: triggerConfig.maxDistancePx,
             triggerMaxIntervalMs: UInt32(triggerConfig.maxIntervalMs),
             triggerCooldownMs: UInt32(triggerConfig.cooldownMs),
+            gestureTriggerEnabled: triggerConfig.gestureEnabled,
+            gestureTypes: MouseGestureType.allCases
+                .filter { triggerConfig.enabledGestures.contains($0) }
+                .map(\.rawValue),
+            gestureMinSizePx: triggerConfig.gestureMinSizePx,
+            gestureMaxDurationMs: UInt32(triggerConfig.gestureMaxDurationMs),
             captureMode: captureMode.rawValue,
             enableCache: enableCache,
             customRegionX: customRegionQuartz.map { Double($0.origin.x) },
@@ -834,8 +935,23 @@ final class AppState: ObservableObject {
         syncNotchOverlay(for: style, text: trimmed)
 
         guard let button = statusItem?.button else { return }
+        button.appearsDisabled = false
 
         switch style {
+        case .idle where customMenuBarIcon != nil:
+            button.title = ""
+            button.imagePosition = .imageOnly
+            button.image = customMenuBarIcon
+            button.appearsDisabled = false
+            button.toolTip = "QuestionTools · 监听中（点击打开设置）"
+
+        case .paused where customMenuBarIcon != nil:
+            button.title = ""
+            button.imagePosition = .imageOnly
+            button.image = customMenuBarIcon
+            button.appearsDisabled = true
+            button.toolTip = "QuestionTools · 已暂停监听（点击打开设置）"
+
         case .idle:
             switch menuBarDisplayMode {
             case .gesture:
@@ -958,9 +1074,9 @@ final class AppState: ObservableObject {
                 notchOverlay.show(.shortAnswer(text: code.isEmpty ? "简" : code))
             } else if kind == .trueFalse {
                 if code == "1" {
-                    notchOverlay.show(.segments(litSectors: [1, 2], totalSectors: 2, isSolidFull: true))
-                } else if code == "2" {
                     notchOverlay.show(.segments(litSectors: [1], totalSectors: 2, isSolidFull: false))
+                } else if code == "2" {
+                    notchOverlay.show(.segments(litSectors: [2], totalSectors: 2, isSolidFull: false))
                 } else {
                     notchOverlay.hide(animated: true)
                 }
@@ -1063,13 +1179,19 @@ final class AppState: ObservableObject {
             aiProfiles = cfg.aiProfiles.map { EditableAiModelProfile(profile: $0) }
         }
 
+        let parsedGestures = Set(cfg.gestureTypes.compactMap { MouseGestureType(rawValue: $0) })
         triggerConfig = TriggerConfig(
             enabled: cfg.triggerEnabled,
+            clickEnabled: cfg.clickTriggerEnabled,
             button: TriggerMouseButton(rawValue: cfg.triggerButton) ?? .left,
             requiredClicks: Int(cfg.triggerClicks),
             maxDistancePx: cfg.triggerMaxDistancePx,
             maxIntervalMs: Int(cfg.triggerMaxIntervalMs),
             cooldownMs: Int(cfg.triggerCooldownMs),
+            gestureEnabled: cfg.gestureTriggerEnabled,
+            enabledGestures: parsedGestures.isEmpty ? [.circle, .star] : parsedGestures,
+            gestureMinSizePx: cfg.gestureMinSizePx,
+            gestureMaxDurationMs: Int(cfg.gestureMaxDurationMs),
             ignoreOwnApp: true
         )
         captureMode = CaptureMode(rawValue: cfg.captureMode) ?? .activeWindow
@@ -1113,7 +1235,7 @@ final class AppState: ObservableObject {
         }
 
         let appLabel = context.frontmostAppName ?? "活跃应用"
-        let label = "\(triggerConfig.button.displayName)连点 \(triggerConfig.requiredClicks) 次 @ \(appLabel)"
+        let label = "\(context.triggerKind.displayLabel) @ \(appLabel)"
         await runFullPipeline(triggerContext: context, triggerLabel: label, forceRefresh: false)
     }
 

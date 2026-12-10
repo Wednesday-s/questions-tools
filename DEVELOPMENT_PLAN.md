@@ -8,11 +8,11 @@
 
 | 字段 | 当前值 |
 | :--- | :--- |
-| **当前阶段** | 全部开发与体验增强完成（含 MacBook 刘海屏 U 型流光 + 4 分段微光灯 + 简答微展、多 AI 自动降级、5 独立 Tab、三风格菜单栏） |
+| **当前阶段** | 全部开发与体验增强完成（多类型触发含免按键画圆/五角星/三角形/Z字 + 刘海屏微光 + 自定义主题色 + 多 AI 降级 + 5 Tab） |
 | **进行中任务** | 无 |
-| **已完成进度** | 29 / 29 有效任务全部完成 |
+| **已完成进度** | 30 / 30 有效任务全部完成 |
 | **当前阻塞/待确认** | 无 |
-| **最后更新时间** | 2026-12-10 15:37 |
+| **最后更新时间** | 2026-12-10 16:45 |
 
 ---
 
@@ -104,12 +104,29 @@
 | **T2.9** | `[x]` | Swift / AppKit | 隐藏 macOS Dock 图标（`LSUIElement` + `.accessory`），升级顶部菜单栏专属状态图标与完整管理下拉菜单，主窗口独立托管（关闭隐藏至菜单栏、点击菜单栏随时唤起、支持标准 `⌘C/V/W/Q` 快捷键） | App 启动后不显示 Dock 图标，顶部菜单栏显示清晰图标与实时状态，可完整管理配置/历史/暂停/识别/退出 | 2026-12-10 已完成（`MenuBarIconRenderer.swift` + `AppDelegate.swift` + `LSUIElement`，已重打并校验 Release `.dmg`） |
 | **T2.10** | `[x]` | Rust + Swift | 支持配置多个 AI 模型与优先级降级回退（A 失败自动切换 B / C，独立 Keychain API Key、独立启用开关、排序与单模型连通性测试，兼容旧单模型配置无感迁移） | 主力模型报错/超时时自动降级调用下一个启用模型并记录实际命中的模型名称，Rust Mock HTTP 多模型降级单测通过 | 2026-12-10 已完成（`models.rs` + `engine.rs` + `KeychainStore.swift` + `AiModelsTabView`，Rust 8/8、Swift 10/10 全通） |
 | **T2.11** | `[x]` | Swift / SwiftUI | 拆分「配置与权限」为独立 Tab 页（解析与历史 / AI 模型 / Chrome 插件 / 触发与展示 / 系统权限），并在顶部菜单栏新增「圆形扇区」显示模式（单个圆按选项顺时针均分 4 区，选哪个区绿亮哪个区，如 `AD` 亮 1/4 区；判断正确=全绿满圆、错误=绿半圆；待机空心圆环） | Tab 切换清爽无拥挤感，菜单栏支持「趣味手势 / 圆形扇区 / 极简数字」三风格实时切换与预览 | 2026-12-10 已完成（`MenuBarIconRenderer.swift` + `SettingsView.swift` + `AppDelegate.swift`，已重打 Release `.dmg` 并安装） |
-| **T2.12** | `[x]` | Swift / AppKit | MacBook 刘海屏专属周围动效（`NotchOverlayController`）：精准探测物理刘海坐标，透明穿透窗口不抢焦点；识别中沿刘海 U 型边缘平滑流光动画；出结果时刘海底部均分 4 段微光绿灯（选哪个亮哪段；判断正确=整条满绿、错误=半段绿）；简答题在刘海下方灵动岛式微展核心词；支持开关与自动淡出时长自由调节 | 在 M 系列刘海屏上严丝合缝贴合刘海边缘，无鼠标阻挡，全屏/多桌面可见，支持预览与开关/淡出时长设置 | 2026-12-10 已完成（`NotchOverlayController.swift` + CoreAnimation GPU 渲染，已打包安装验证） |
+| **T2.12** | `[x]` | Swift / AppKit | MacBook 刘海屏专属周围动效（`NotchOverlayController`）：精准探测物理刘海坐标，透明穿透窗口不抢焦点；识别中沿刘海 U 型边缘平滑流光动画；出结果时刘海底部均分 4 段微光灯（选哪个亮哪段；判断均分 2 段：正确=亮左边、错误=亮右边）；简答题在刘海下方灵动岛式微展核心词；支持开关与自动淡出时长自由调节 | 在 M 系列刘海屏上严丝合缝贴合刘海边缘，无鼠标阻挡，全屏/多桌面可见，支持预览与开关/淡出时长设置 | 2026-12-10 已完成（`NotchOverlayController.swift` + CoreAnimation GPU 渲染，16:18 按习惯调整判断题为正确亮左/错误亮右） |
+| **T2.13** | `[x]` | Full Stack | 多类型触发规则与「免按键鼠标轨迹手势」：支持同时启用/自由组合「同位置连点」与「无按键移动手势（画圆 ○ / 画五角星 ☆ / 画三角形 △ / 画 Z 字）」，macOS 全局与 Chrome 插件双端同步（Chrome 端按手势中心自动锁定「圈哪道解哪道」），并在设置页内置「免按键试画练习板」 | 左右键都不按下时画圆/五角星/三角形/Z字稳定触发且日常移动零误触，Swift/Rust/Chrome 单元测试全通 | 2026-12-10 已完成（`MouseGestureDetector.swift` + `MouseTriggerMonitor.swift` + `GesturePracticePadView` + `extension/content.js`，Rust 8/8、Swift 13/13、Chrome 5/5 全通） |
 
 ---
 
 ## 四、进度与上下文回填日志（Progress Log）
 
+* **2026-12-10 16:45**
+  * **精简菜单栏下拉菜单 + 支持自定义菜单栏图标（JPG / PNG）**：
+    * [AppDelegate.swift](./app/Sources/QuestionToolsApp/AppDelegate.swift)：按用户要求点击顶部菜单栏图标后仅保留「设置…」（`⌘,`）一项，打开主窗口；其余功能（历史、暂停、风格切换、导出插件等）均在主窗口内操作，退出可在主窗口激活时 `⌘Q`。
+    * [AppState.swift](./app/Sources/QuestionToolsApp/AppState.swift)：新增 `chooseCustomMenuBarIcon` / `importCustomMenuBarIcon` / `resetCustomMenuBarIcon`，图片复制到 `~/Library/Application Support/QuestionTools/` 并持久化路径（`qt.customMenuBarIconPath`），按 18pt 高等比缩放；待机显示自定义图片、暂停时显示置灰图片，识别中与出结果仍按所选显示风格展示。
+    * [SettingsView.swift](./app/Sources/QuestionToolsApp/SettingsView.swift)：「触发与展示」页新增自定义图标预览、选择图片与恢复默认按钮。
+
+* **2026-12-10 16:18**
+  * **优化刘海屏判断题亮灯规则**：按用户习惯调整 [AppState.swift](./app/Sources/QuestionToolsApp/AppState.swift) 的 `syncNotchOverlay`，判断题均分 2 段显示——**正确（`"1"`）亮左边（`litSectors: [1]`）**、**错误（`"2"`）亮右边（`litSectors: [2]`）**（原为正确全亮、错误亮左边），同步更新 [SettingsView.swift](./app/Sources/QuestionToolsApp/SettingsView.swift)、[NotchOverlayController.swift](./app/Sources/QuestionToolsApp/NotchOverlayController.swift) 与 `AGENTS.md`，并重新打包安装验证。
+
+* **2026-12-10 16:14**
+  * **完成 `T2.13`（多类型触发规则与免按键鼠标轨迹手势）**：
+    * Rust [models.rs](./core/question-tools-core/src/models.rs) 与 [local_bridge.rs](./core/question-tools-core/src/local_bridge.rs) 扩展 `click_trigger_enabled`、`gesture_trigger_enabled`、`gesture_types`、`gesture_min_size_px`、`gesture_max_duration_ms`，通过 `/v1/status` 与 `/v1/events/wait` 自动实时同步给 Chrome 插件。
+    * Swift 新增 [MouseGestureDetector.swift](./app/Sources/QuestionToolsKit/MouseGestureDetector.swift)（滚动轨迹窗口 + RDP 折线简化 + 曲率闭合与自交校验）：不按任何鼠标按键即可稳定识别**画圆 ○**（顺/逆时针）、**画五角星 ☆**（一笔画、5 边自交与 144° 锐角校验，不与三角形冲突）、**画三角形 △**、**画 Z 字**，自动忽略绘制前正常接近移动且日常移动零误触；[MouseTriggerMonitor.swift](./app/Sources/QuestionToolsApp/MouseTriggerMonitor.swift) 仅在 `NSEvent.pressedMouseButtons == 0` 时采样 `.mouseMoved`。
+    * 设置页 [SettingsView.swift](./app/Sources/QuestionToolsApp/SettingsView.swift) 新增多触发独立开关、手势多选、尺寸/时长调节与内置 **「免按键手势试画练习板」**（实时绘制轨迹与识别成功反馈）。
+    * Chrome [content.js](./extension/content.js) 与 [background.js](./extension/background.js) 镜像同套免按键手势算法，触发时自动按**手势中心坐标**锁定多题页中的目标题目（真正实现「圈哪道解哪道」）。
+    * 全量验证：Rust 8/8、Swift 13/13、Chrome 5 场景手势单测全通，已固定证书重打 Release `.dmg` 并覆盖安装启动。
 * **2026-12-10 15:44**
   * **新增自定义高亮主题色选择（联动圆形扇区 + MacBook 刘海屏微光）**：
     * 在 [AppState.swift](./app/Sources/QuestionToolsApp/AppState.swift)、[MenuBarIconRenderer.swift](./app/Sources/QuestionToolsApp/MenuBarIconRenderer.swift)、[NotchOverlayController.swift](./app/Sources/QuestionToolsApp/NotchOverlayController.swift) 与 [SettingsView.swift](./app/Sources/QuestionToolsApp/SettingsView.swift) 新增 6 组快捷主题色（翠绿/冰蓝/灵动紫/琥珀橙/玫红/极简白）+ macOS 原生 `ColorPicker` 自由取色并持久化；切换颜色后顶部菜单栏圆形扇区与刘海屏 U 型流光/分段微光灯/简答灵动岛细光条均毫秒级实时同步变色。
